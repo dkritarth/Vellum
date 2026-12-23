@@ -18,14 +18,6 @@ Read `PLAN.md` for product direction and `AGENTS.md` for complete execution,
 testing, delegation, security, and PR contract. GitHub Issues—not PLAN or wiki—are
 authoritative task specifications. This file stays a short map.
 
-## Caveman mode (ON by default)
-
-All agents in this repo operate in **caveman full** — terse, drop
-articles/filler/pleasantries/hedging, keep full technical accuracy. See
-`.claude/skills/caveman/`. Write **normally** for code, commit messages, PR
-bodies, security warnings, and irreversible-action confirmations. Disable with
-"stop caveman" / "normal mode".
-
 ## Architecture (locked — see PLAN.md ledger)
 
 - **Shell:** Electron. `electron/` = main + preload (Node); `src/` = React UI.
@@ -42,7 +34,7 @@ electron/   main.ts, preload.ts        (Node side)
 src/        React renderer (tabs, library, reader, right panel)
 core/       acp/  ingest/  store/  library/   (main-process backend logic)
 data/       runtime papers + app.db (gitignored — starts empty)
-.claude/skills/  8 mattpocock skills + caveman
+.claude/skills/  8 mattpocock skills
 ```
 
 ## Commands

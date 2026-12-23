@@ -86,9 +86,6 @@ older plan/wiki/task-card language if they conflict.
 
 ## Required skills
 
-- Use `caveman` full for agent commentary and internal project prose: terse, exact,
-  no filler. Write normally for code, commits, PRs, security warnings, irreversible
-  confirmations, and ordered instructions where fragments could confuse sequence.
 - Use `tdd` for features, bug fixes, and behavior changes. Reproduce bugs with a
   failing test before fixing them.
 - Use `codebase-design` and `domain-modeling` for new seams or state models.

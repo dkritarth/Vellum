@@ -28,6 +28,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
 } from 'react'
 import { flushSync } from 'react-dom'
@@ -41,6 +42,7 @@ import workerSrc from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url'
 import type { HighlightColor } from './ReaderToolbar'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import { CitationTooltip } from './CitationTooltip'
+import { PageRaster, openRasterWorker, type RasterWorker } from './pageRaster'
 import { ReaderPage } from './ReaderPage'
 import { SelectionMenu } from './SelectionMenu'
 import { anchorFromRange, buildReferenceIndex, type HighlightAnchor, type ReferenceIndex } from './readerText'
@@ -219,9 +221,9 @@ interface ReaderProps {
 }
 
 const FLASH_DURATION_MS = 1500
-/** Delay after the last zoom change before pages re-rasterise at the new
- * scale. Until then the previous canvases are stretched. */
-const RENDER_SCALE_DEBOUNCE_MS = 150
+/** Shortest time between redraws at a new scale while zooming. Between them the
+ * previous canvases are stretched. */
+const RENDER_SCALE_INTERVAL_MS = 200
 /** Zoom events closer together than this (at the same cursor point) are one
  * gesture and share a zoom anchor. */
 const GESTURE_IDLE_MS = 250
@@ -319,7 +321,11 @@ export function Reader({
   const [pageSizes, setPageSizes] = useState<PageSize[]>([])
   const [pageNumber, setPageNumber] = useState(1)
   const [scale, setScale] = useState(DEFAULT_SCALE)
-  const [renderScale, setRenderScale] = useState(DEFAULT_SCALE)
+  const [raster, setRaster] = useState<PageRaster | null>(null)
+  const rasterRef = useRef<PageRaster | null>(null)
+  const renderScaleRef = useRef(DEFAULT_SCALE)
+  const renderScaleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scrollPositionRef = useRef<{ top: number; direction: 1 | -1 }>({ top: 0, direction: 1 })
   const [renderWindow, setRenderWindow] = useState({ first: 1, last: 1 })
   const [outline, setOutline] = useState<OutlineItem[]>([])
   const [tocOpen, setTocOpen] = useState(false)
@@ -381,9 +387,12 @@ export function Reader({
     let cancelled = false
     let loadingTask: PDFDocumentLoadingTask | null = null
     let documentReady = false
+    let pageRaster: PageRaster | null = null
+    let rasterWorker: RasterWorker | null = null
 
     setDoc(null)
     setDocSlug(null)
+    setRaster(null)
     setSearching(false)
     setSearchError(null)
     setPageSizes([])
@@ -421,10 +430,14 @@ export function Reader({
           setError('No PDF found for this paper.')
           return
         }
+        const standardFontDataUrl = new URL('./pdfjs/standard_fonts/', document.baseURI).href
+        const wasmUrl = new URL('./pdfjs/wasm/', document.baseURI).href
+        // getDocument takes ownership of its bytes; page drawing needs its own.
+        rasterWorker = openRasterWorker(new Uint8Array(bytes).slice().buffer, standardFontDataUrl, wasmUrl)
         loadingTask = getDocument({
           data: bytes,
-          standardFontDataUrl: new URL('./pdfjs/standard_fonts/', document.baseURI).href,
-          wasmUrl: new URL('./pdfjs/wasm/', document.baseURI).href,
+          standardFontDataUrl,
+          wasmUrl,
           // Workers cannot fetch file:// resources. PDF.js's display factory
           // uses local XHR, preserving the existing CSP and renderer isolation.
           useWorkerFetch: false,
@@ -447,7 +460,10 @@ export function Reader({
         const restoredScale = viewStateBySlug.get(slug)?.scale ?? DEFAULT_SCALE
         scaleRef.current = restoredScale
         setScale(restoredScale)
-        setRenderScale(restoredScale)
+        renderScaleRef.current = restoredScale
+        pageRaster = new PageRaster(pdf, sizes, rasterWorker)
+        rasterRef.current = pageRaster
+        setRaster(pageRaster)
         setPageSizes(sizes)
         setDoc(pdf)
         setDocSlug(slug)
@@ -484,6 +500,9 @@ export function Reader({
     return () => {
       cancelled = true
       searchRequestRef.current += 1
+      pageRaster?.destroy()
+      rasterWorker?.thread.terminate()
+      if (rasterRef.current === pageRaster) rasterRef.current = null
       // The loading task owns the document transport and its worker, even
       // while loading is pending or after it failed (#154). Destroying it
       // releases the PDF worker when the paper leaves the reader.
@@ -572,6 +591,22 @@ export function Reader({
     const { scrollTop, clientHeight } = viewport
     const next = pagesInWindow(boxes, scrollTop, clientHeight, clientHeight)
     setRenderWindow((prev) => (prev.first === next.first && prev.last === next.last ? prev : next))
+    const previousTop = scrollPositionRef.current.top
+    if (scrollTop !== previousTop) {
+      scrollPositionRef.current = { top: scrollTop, direction: scrollTop > previousTop ? 1 : -1 }
+    }
+    const onScreen = pagesInWindow(boxes, scrollTop, clientHeight, 0)
+    rasterRef.current?.setView({
+      scale: renderScaleRef.current,
+      devicePixelRatio: window.devicePixelRatio,
+      direction: scrollPositionRef.current.direction,
+      zooming: gestureAnchorRef.current !== null && performance.now() - gestureAnchorRef.current.time < GESTURE_IDLE_MS,
+      visible: boxes.slice(onScreen.first - 1, onScreen.last).map(({ top, height }, i) => ({
+        page: onScreen.first + i,
+        from: height > 0 ? Math.max(0, (scrollTop - top) / height) : 0,
+        to: height > 0 ? Math.min(1, (scrollTop + clientHeight - top) / height) : 1,
+      })),
+    })
     if (!fromScroll) return
     const lock = pageLockRef.current
     if (lock !== null) {
@@ -618,12 +653,28 @@ export function Reader({
     })
   }
 
-  // Re-rasterise at the final zoom once the user stops zooming.
-  useEffect(() => {
-    if (renderScale === scale) return
-    const timer = setTimeout(() => setRenderScale(scale), RENDER_SCALE_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [scale, renderScale])
+  // Redraw at the current zoom, at most once per interval: a long pinch
+  // sharpens as it goes, and always ends at its final scale.
+  const scheduleRenderScale = useCallback((): void => {
+    if (renderScaleTimerRef.current !== null) return
+    renderScaleTimerRef.current = setTimeout(() => {
+      renderScaleTimerRef.current = null
+      renderScaleRef.current = scaleRef.current
+      updateViewport(false)
+      // Once the gesture is over, plan again to draw ahead at the final scale.
+      const gesture = gestureAnchorRef.current
+      if (gesture && performance.now() - gesture.time < GESTURE_IDLE_MS) scheduleRef.current()
+    }, RENDER_SCALE_INTERVAL_MS)
+  }, [updateViewport])
+  const scheduleRef = useRef(scheduleRenderScale)
+  scheduleRef.current = scheduleRenderScale
+  useEffect(
+    () => () => {
+      if (renderScaleTimerRef.current !== null) clearTimeout(renderScaleTimerRef.current)
+      renderScaleTimerRef.current = null
+    },
+    [],
+  )
 
   /** Zoom to `target`, keeping the content under `(clientX, clientY)` — or
    * the pane centre — fixed on screen (#199). */
@@ -661,10 +712,11 @@ export function Reader({
         setHoveredCitation(null)
       })
       if (viewport && anchor) restoreZoomAnchor(viewport, anchor)
+      scheduleRenderScale()
       updateViewport(false)
       saveViewState()
     },
-    [updateViewport, saveViewState],
+    [scheduleRenderScale, updateViewport, saveViewState],
   )
 
   // Follow available width at the default zoom. Once the user explicitly
@@ -1136,6 +1188,7 @@ export function Reader({
           <div
             ref={pagesRef}
             className={styles.pages}
+            style={{ '--total-scale-factor': String(scale) } as CSSProperties}
             onMouseDown={(event) => {
               if ((event.target as HTMLElement).closest('[role="toolbar"]')) return
               const slot = (event.target as HTMLElement).closest<HTMLElement>('[data-page-slot]')
@@ -1146,18 +1199,17 @@ export function Reader({
             onMouseOver={handleCitationMouseOver}
             onMouseOut={handleCitationMouseOut}
           >
-            {doc && docSlug === slug
+            {doc && raster && docSlug === slug
               ? pageSizes.map((size, index) => {
                   const n = index + 1
                   return (
                     <ReaderPage
                       key={n}
                       doc={doc}
+                      raster={raster}
                       pageNumber={n}
                       baseWidth={size.width}
                       baseHeight={size.height}
-                      scale={scale}
-                      renderScale={renderScale}
                       active={(n >= renderWindow.first && n <= renderWindow.last) || n === pageNumber || n === pinnedPage}
                       highlightMode={Boolean(highlightTool?.active)}
                       referenceIndex={referenceIndex}

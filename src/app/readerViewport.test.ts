@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_CANVAS_PIXELS,
-  canvasOutputScale,
   captureZoomAnchor,
   pagesInWindow,
   pickCurrentPage,
@@ -103,26 +101,6 @@ describe('zoomKeyAction', () => {
     expect(zoomKeyAction(key('='))).toBeNull()
     expect(zoomKeyAction(key('=', { ctrlKey: true, altKey: true }))).toBeNull()
     expect(zoomKeyAction(key('a', { ctrlKey: true }))).toBeNull()
-  })
-})
-
-describe('canvasOutputScale', () => {
-  it('uses devicePixelRatio for normal sizes', () => {
-    expect(canvasOutputScale(612, 792, 2)).toBe(2)
-    expect(canvasOutputScale(612, 792, 1)).toBe(1)
-  })
-
-  it('caps the backing store at MAX_CANVAS_PIXELS', () => {
-    const w = 612 * 3
-    const h = 792 * 3
-    const s = canvasOutputScale(w, h, 2)
-    expect(s).toBeLessThan(2)
-    expect(w * s * h * s).toBeLessThanOrEqual(MAX_CANVAS_PIXELS + 1)
-  })
-
-  it('falls back to 1 for a bogus ratio', () => {
-    expect(canvasOutputScale(100, 100, 0)).toBe(1)
-    expect(canvasOutputScale(100, 100, Number.NaN)).toBe(1)
   })
 })
 

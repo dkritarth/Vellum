@@ -1,16 +1,14 @@
 // ReaderPage — one PDF page slot in the Reader's continuous scroll column
 // (#198). The slot is always laid out at the page's zoomed size so scroll
-// geometry is correct before anything renders; the canvas, text layer and
+// geometry is correct before anything renders; the canvases, text layer and
 // overlays mount only while `active` (the page is in or near the viewport).
 //
-// Zoom model (#199): `scale` is the layout scale and changes on every
-// pinch/wheel event. It drives the slot size and the pdf.js text layer via
-// `--total-scale-factor`, so the text layer stays aligned without a
-// re-render. `renderScale` trails it (debounced in Reader) and is the only
-// thing that re-rasterises the canvas; until then the previous canvas is
-// stretched to the new size.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
+// Zoom model (#199): the layout scale is the `--total-scale-factor` variable
+// that Reader sets on the page column. Slots, canvases and the pdf.js text
+// layer all size from it, so a zoom step re-renders no page. PageRaster owns
+// the canvases and redraws them at the new scale in the background.
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { TextLayer, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import {
   findTextMatches,
@@ -19,7 +17,8 @@ import {
   type HighlightAnchor,
   type ReferenceIndex,
 } from './readerText'
-import { canvasOutputScale, revealInViewport } from './readerViewport'
+import type { PageRaster } from './pageRaster'
+import { revealInViewport } from './readerViewport'
 import styles from './Reader.module.css'
 
 /** One rendered overlay box, as fractions (0..1) of the page so it scales
@@ -38,12 +37,11 @@ interface OverlayBox {
 
 export interface ReaderPageProps {
   doc: PDFDocumentProxy
+  raster: PageRaster
   pageNumber: number
   /** Page size in CSS px at scale 1 (pdf.js viewport at scale 1). */
   baseWidth: number
   baseHeight: number
-  scale: number
-  renderScale: number
   active: boolean
   highlightMode: boolean
   referenceIndex: ReferenceIndex
@@ -58,21 +56,16 @@ export interface ReaderPageProps {
   searchFocusNonce: number | null
 }
 
-function isRenderCancelled(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'RenderingCancelledException'
-}
-
 function viewportOf(el: Element | null): HTMLElement | null {
   return (el?.closest('[data-reader-viewport]') as HTMLElement | null) ?? null
 }
 
-export function ReaderPage({
+export const ReaderPage = memo(function ReaderPage({
   doc,
+  raster,
   pageNumber,
   baseWidth,
   baseHeight,
-  scale,
-  renderScale,
   active,
   highlightMode,
   referenceIndex,
@@ -105,56 +98,18 @@ export function ReaderPage({
     }
   }, [doc, pageNumber, active])
 
-  // Canvas: rasterise at `renderScale` x devicePixelRatio into a fresh
-  // canvas, then swap it in, so the old raster stays visible (stretched)
-  // until the new one is ready. Superseded renders are cancelled.
-  useEffect(() => {
-    if (!active) return
-    let cancelled = false
-    let task: RenderTask | null = null
-
-    void (async () => {
-      try {
-        const page = await doc.getPage(pageNumber)
-        if (cancelled) return
-        const viewport = page.getViewport({ scale: renderScale })
-        const outputScale = canvasOutputScale(viewport.width, viewport.height, window.devicePixelRatio)
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale))
-        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale))
-        canvas.className = styles.canvas
-        const ctx = canvas.getContext('2d')
-        // jsdom (unit tests) has no 2d context; real Chromium always does.
-        if (ctx) {
-          task = page.render({
-            canvasContext: ctx,
-            canvas,
-            viewport,
-            transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined,
-          })
-          try {
-            await task.promise
-          } finally {
-            // Only a pending task may be cancelled on cleanup (#93).
-            task = null
-          }
-        }
-        if (cancelled) return
-        canvasHostRef.current?.replaceChildren(canvas)
-      } catch (err: unknown) {
-        if (!cancelled && !isRenderCancelled(err)) console.error(`[Reader] Failed to render page ${pageNumber}:`, err)
-      }
-    })()
-
-    return () => {
-      cancelled = true
-      task?.cancel()
-    }
-  }, [doc, pageNumber, renderScale, active])
+  // Canvases: PageRaster fills this slot while it is mounted. Layout effect,
+  // so a cached page is there on the slot's first paint.
+  useLayoutEffect(() => {
+    const host = canvasHostRef.current
+    if (!active || !host) return
+    raster.attach(pageNumber, host)
+    return () => raster.detach(pageNumber, host)
+  }, [raster, pageNumber, active])
 
   // Text layer: built once per mount at scale 1. pdf.js positions spans in
   // percentages and sizes fonts from `--total-scale-factor`, so zoom only
-  // changes the CSS variable on the slot.
+  // changes the CSS variable it inherits.
   useEffect(() => {
     if (!active) return
     const container = textLayerRef.current
@@ -290,7 +245,6 @@ export function ReaderPage({
   // Width/height use the same CSS expression pdf.js uses for the text layer
   // (setLayerDimensions), so canvas, text layer and overlays share one box.
   const slotStyle = {
-    '--total-scale-factor': String(scale),
     width: `round(down, var(--total-scale-factor) * ${baseWidth}px, var(--scale-round-x, 1px))`,
     height: `round(down, var(--total-scale-factor) * ${baseHeight}px, var(--scale-round-y, 1px))`,
   } as CSSProperties
@@ -339,4 +293,4 @@ export function ReaderPage({
       ) : null}
     </div>
   )
-}
+})

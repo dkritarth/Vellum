@@ -52,6 +52,8 @@ export class PageRaster {
   /** Least recently used first. */
   private readonly cache = new Map<string, Raster>()
   private readonly hosts = new Map<number, HTMLElement>()
+  /** What each slot showed when its visible part was last fully sharp. */
+  private readonly settled = new Map<number, HTMLCanvasElement[]>()
   /** Pages the worker cannot draw faithfully (SVG filters). */
   private readonly domPages = new Set<number>()
   private readonly failed = new Set<string>()
@@ -78,7 +80,10 @@ export class PageRaster {
   }
 
   detach(page: number, host: HTMLElement): void {
-    if (this.hosts.get(page) === host) this.hosts.delete(page)
+    if (this.hosts.get(page) === host) {
+      this.hosts.delete(page)
+      this.settled.delete(page)
+    }
     host.replaceChildren()
   }
 
@@ -104,6 +109,7 @@ export class PageRaster {
     this.worker = null
     for (const page of [...this.hosts.keys()]) this.hosts.get(page)?.replaceChildren()
     this.hosts.clear()
+    this.settled.clear()
     this.cache.clear()
   }
 
@@ -259,11 +265,16 @@ export class PageRaster {
     const sharp = ready.flatMap((band) => this.touch(band.key) ?? [])
     if (bands.length > 0 && ready.length === bands.length) {
       host.replaceChildren(...sharp)
+      this.settled.set(page, sharp)
       return
     }
     const preview = this.touch(previewJob(page, this.sizes[page - 1]).key)
-    const missing = visible ? bands.some((band) => bandVisible(band, visible) && !ready.includes(band)) : true
-    const kept = missing ? ([...host.children] as HTMLCanvasElement[]).filter((c) => c !== preview && !sharp.includes(c)) : []
-    host.replaceChildren(...(preview ? [preview] : []), ...kept, ...sharp)
+    const missing = visible ? bands.some((band) => bandVisible(band, visible) && !ready.includes(band) && !this.failed.has(band.key)) : true
+    // Only the last settled picture: half-drawn zoom steps in between would
+    // pile up in the slot, where the cache limit cannot reach them.
+    const kept = missing ? (this.settled.get(page) ?? []).filter((c) => c !== preview && !sharp.includes(c)) : []
+    const shown = [...(preview ? [preview] : []), ...kept, ...sharp]
+    host.replaceChildren(...shown)
+    if (!missing) this.settled.set(page, shown)
   }
 }

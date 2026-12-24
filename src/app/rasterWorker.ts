@@ -157,7 +157,16 @@ async function draw(id: number, job: RasterJob): Promise<void> {
 scope.onmessage = ({ data }) => {
   if (data.type === 'open') {
     const port = new Worker(pdfWorkerSrc, { type: 'module' })
-    opened = getDocument({
+    // pdf.js does not watch a worker it is handed: without this, a parser that
+    // fails to load or crashes would leave every draw waiting forever.
+    const parserFailed = new Promise<never>((_resolve, reject) => {
+      port.onerror = (event) => {
+        const message = event.message || 'the PDF parser could not start'
+        reject(new Error(message))
+        scope.postMessage({ type: 'open-failed', message })
+      }
+    })
+    const document = getDocument({
       data: data.bytes,
       worker: PDFWorker.create({ port }),
       standardFontDataUrl: data.standardFontDataUrl,
@@ -170,7 +179,8 @@ scope.onmessage = ({ data }) => {
       FilterFactory: NoDomFilterFactory,
       BinaryDataFactory: XhrBinaryDataFactory,
     }).promise
-    // Reported by the first draw, when someone is sure to be listening.
+    opened = Promise.race([document, parserFailed])
+    // Also reported by the first draw, when someone is sure to be listening.
     opened.catch(() => undefined)
   } else if (data.type === 'draw') {
     void draw(data.id, data.job)

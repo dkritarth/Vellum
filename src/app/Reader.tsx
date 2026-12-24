@@ -412,6 +412,11 @@ export function Reader({
     setActiveSelection(null)
     pageLockRef.current = null
     setPinnedPage(null)
+    // Zoom gesture, pending redraw and scroll direction belong to the old paper.
+    gestureAnchorRef.current = null
+    if (renderScaleTimerRef.current !== null) clearTimeout(renderScaleTimerRef.current)
+    renderScaleTimerRef.current = null
+    scrollPositionRef.current = { top: 0, direction: 1 }
     // A scroll frame queued for the previous paper must not save its
     // position under the new slug.
     if (scrollFrameRef.current !== null) {
@@ -491,6 +496,7 @@ export function Reader({
         // Teardown of a paper that already left rejects its pending work.
         if (cancelled) return
         console.error('[Reader] Failed to load PDF:', err)
+        if (!pageRaster) rasterWorker?.thread.terminate()
         setError('Could not open this PDF.')
       } finally {
         if (!cancelled) setLoading(false)

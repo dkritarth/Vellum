@@ -109,6 +109,25 @@ describe('PageRaster', () => {
     expect(host.querySelector('canvas')?.width).toBe(1530)
   })
 
+  it('does not pile up half-drawn zoom steps during a long pinch', () => {
+    const raster = open()
+    raster.attach(3, host)
+    raster.setView(view(3, { scale: 2 }))
+    drain()
+    const settled = host.querySelectorAll('canvas').length
+    for (let step = 1; step <= 10; step += 1) {
+      raster.setView(view(3, { scale: 2 + step * 0.1, zooming: true }))
+      worker.reply('drawn') // preview, or the first band only
+      worker.reply('drawn')
+      // The settled picture, one preview, and the bands of this step alone.
+      expect(host.querySelectorAll('canvas').length).toBeLessThanOrEqual(settled + 1 + 4)
+    }
+    const widths = new Set([...host.querySelectorAll('canvas')].map((c) => c.width))
+    expect(widths.size).toBeLessThanOrEqual(3)
+    drain()
+    expect(new Set([...host.querySelectorAll('canvas')].map((c) => c.width)).size).toBe(1)
+  })
+
   it('cancels a drawing the reader has scrolled away from', () => {
     const raster = open()
     raster.setView(view(1))

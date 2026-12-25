@@ -45,14 +45,21 @@ function validateParent(db: Database, id: number | null, parentId: number | null
   }
 }
 
-/** Two collections with the same name under the same parent look identical
- * in the tree and in the "Add to collection" picker, so a paper could go
- * into the wrong one. Names are compared case-insensitively. */
+// SQLite lower() only handles ASCII. Keep accents significant across locales.
+function nameKey(name: string): string {
+  // Lowercase first so both forms of German sharp S (ẞ, ß) expand to SS.
+  return name.trim().normalize('NFC').toLowerCase().toUpperCase()
+}
+
 function assertUniqueSiblingName(db: Database, name: string, parentId: number | null, exceptId: number | null): void {
-  const clash = db
-    .prepare('SELECT id FROM collections WHERE parent_id IS ? AND lower(name) = lower(?) AND id IS NOT ?')
-    .get(parentId, name, exceptId)
-  if (clash) throw new Error(`A collection named "${name}" already exists here.`)
+  const key = nameKey(name)
+  const siblings = db.prepare('SELECT name FROM collections WHERE parent_id IS ? AND id IS NOT ?')
+    .iterate(parentId, exceptId) as Iterable<{ name: string }>
+  for (const sibling of siblings) {
+    if (nameKey(sibling.name) === key) {
+      throw new Error(`A collection named "${name.trim()}" already exists here.`)
+    }
+  }
 }
 
 /** Create a new collection. */
@@ -83,8 +90,11 @@ export function renameCollection(db: Database, id: number, name: string): void {
   if (!trimmed) {
     throw new Error('Collection name cannot be empty')
   }
-  const current = db.prepare('SELECT parent_id FROM collections WHERE id = ?').get(id) as CollectionRow | undefined
-  if (current) assertUniqueSiblingName(db, trimmed, current.parent_id, id)
+  const current = db.prepare('SELECT id, name, parent_id FROM collections WHERE id = ?').get(id) as CollectionRow | undefined
+  // Older libraries may already have duplicates. A case-only edit adds no conflict.
+  if (current && nameKey(current.name) !== nameKey(trimmed)) {
+    assertUniqueSiblingName(db, trimmed, current.parent_id, id)
+  }
   const result = db.prepare('UPDATE collections SET name = ? WHERE id = ?').run(trimmed, id)
   if (result.changes === 0) {
     throw new Error(`Collection ${id} not found`)

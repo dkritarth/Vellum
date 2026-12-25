@@ -13,6 +13,16 @@ import styles from './Reader.module.css'
 export interface HighlightAnchor {
   start: number
   end: number
+  /** How the text is marked; a highlight when absent. */
+  style?: MarkStyle
+}
+
+export type MarkStyle = 'underline' | 'strike'
+
+/** Whether a stored anchor marks exactly this text, however it is marked. */
+export function sameText(stored: string, anchor: HighlightAnchor | null): boolean {
+  const parsed = JSON.parse(stored) as HighlightAnchor | null
+  return parsed?.start === anchor?.start && parsed?.end === anchor?.end
 }
 
 /**

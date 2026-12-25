@@ -3,7 +3,8 @@
 // byte-bounded cache, and places them into the page slots on screen. Outside
 // React on purpose: a raster arriving must not re-render the reader.
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { bandVisible, planRasters, previewJob, rasterBytes, sharpJobs, type PageExtent, type RasterJob, type RasterView } from './rasterPlan'
+import { clipAroundPhotos, photoBoxes } from './darkPages'
+import { bandVisible, planRasters, previewJob, rasterBytes, sharpJobs, thumbnailJob, type PageExtent, type RasterJob, type RasterView } from './rasterPlan'
 import type { RasterReply, RasterRequest } from './rasterWorker'
 import styles from './Reader.module.css'
 
@@ -57,6 +58,11 @@ export class PageRaster {
   /** Pages the worker cannot draw faithfully (SVG filters). */
   private readonly domPages = new Set<number>()
   private readonly failed = new Set<string>()
+  /** Sidebar thumbnails on screen, and those already drawn. */
+  private readonly thumbnails = new Map<number, HTMLElement>()
+  private readonly drawnThumbnails = new Set<number>()
+  /** Clip that keeps photos out of the dark page filter, by page. */
+  private readonly photoClips = new Map<number, string>()
   private view: RasterView | null = null
   private plan: RasterJob[] = []
   private running: Running | null = null
@@ -76,6 +82,7 @@ export class PageRaster {
   /** Show `page` in `host` from now on, starting with whatever is cached. */
   attach(page: number, host: HTMLElement): void {
     this.hosts.set(page, host)
+    this.applyPhotoClip(page, host)
     this.place(page)
   }
 
@@ -85,6 +92,18 @@ export class PageRaster {
       this.settled.delete(page)
     }
     host.replaceChildren()
+  }
+
+  attachThumbnail(page: number, host: HTMLElement): void {
+    this.thumbnails.set(page, host)
+    this.applyPhotoClip(page, host)
+    this.drawNext()
+  }
+
+  detachThumbnail(page: number): void {
+    this.thumbnails.get(page)?.replaceChildren()
+    this.thumbnails.delete(page)
+    this.drawnThumbnails.delete(page)
   }
 
   /** The reader scrolled, zoomed or resized. */
@@ -98,7 +117,12 @@ export class PageRaster {
     }
     // Work that is no longer wanted gives way to work that is.
     const running = this.running
-    if (running && !running.cancelled && !this.plan.some((job) => job.key === running.job.key)) this.cancel(running)
+    // A thumbnail gives way only to a page that needs drawing now.
+    const unwanted =
+      running?.job.kind === 'thumbnail'
+        ? this.plan.some((job) => this.wanted(job))
+        : !this.plan.some((job) => job.key === running?.job.key)
+    if (running && !running.cancelled && unwanted) this.cancel(running)
     this.drawNext()
   }
 
@@ -109,6 +133,7 @@ export class PageRaster {
     this.worker = null
     for (const page of [...this.hosts.keys()]) this.hosts.get(page)?.replaceChildren()
     this.hosts.clear()
+    for (const page of [...this.thumbnails.keys()]) this.detachThumbnail(page)
     this.settled.clear()
     this.cache.clear()
   }
@@ -145,12 +170,33 @@ export class PageRaster {
 
   private drawNext(): void {
     if (this.destroyed || this.running) return
-    const job = this.plan.find((candidate) => this.wanted(candidate))
+    const job = this.plan.find((candidate) => this.wanted(candidate)) ?? this.nextThumbnail()
     if (!job) return
     const running: Running = { id: this.nextId++, job, task: null, cancelled: false }
     this.running = running
     if (this.worker && !this.domPages.has(job.page)) this.send({ type: 'draw', id: running.id, job })
     else void this.drawHere(running)
+  }
+
+  private nextThumbnail(): RasterJob | undefined {
+    if (this.view?.zooming) return undefined
+    for (const page of this.thumbnails.keys()) {
+      if (this.drawnThumbnails.has(page)) continue
+      const job = thumbnailJob(page, this.sizes[page - 1])
+      if (!this.failed.has(job.key)) return job
+    }
+    return undefined
+  }
+
+  private notePhotos(page: number, images: ArrayLike<number> | null | undefined): void {
+    if (!images || this.photoClips.has(page)) return
+    this.photoClips.set(page, clipAroundPhotos(photoBoxes(images)))
+    for (const host of [this.hosts.get(page), this.thumbnails.get(page)]) if (host) this.applyPhotoClip(page, host)
+  }
+
+  private applyPhotoClip(page: number, host: HTMLElement): void {
+    const clip = this.photoClips.get(page)
+    if (clip) host.style.setProperty('--photo-clip', clip)
   }
 
   private finish(running: Running): void {
@@ -171,6 +217,7 @@ export class PageRaster {
       canvas.width = reply.bitmap.width
       canvas.height = reply.bitmap.height
       canvas.getContext('bitmaprenderer')?.transferFromImageBitmap(reply.bitmap)
+      this.notePhotos(running.job.page, reply.images)
       this.store(running.job, canvas)
     } else if (reply.type === 'needs-dom') {
       this.domPages.add(running.job.page)
@@ -197,8 +244,10 @@ export class PageRaster {
           canvasContext,
           viewport: page.getViewport({ scale: job.scale }),
           transform: [job.outputScale, 0, 0, job.outputScale, 0, -job.y],
+          recordImages: job.height === job.pageHeight,
         })
         await running.task.promise
+        if (job.height === job.pageHeight) this.notePhotos(job.page, page.imageCoordinates as ArrayLike<number> | null)
       }
       if (!this.destroyed) this.store(job, canvas)
     } catch (err: unknown) {
@@ -213,6 +262,14 @@ export class PageRaster {
 
   private store(job: RasterJob, canvas: HTMLCanvasElement): void {
     canvas.className = styles.canvas
+    if (job.kind === 'thumbnail') {
+      // Not cached: it lives as long as its place in the sidebar is on screen.
+      const host = this.thumbnails.get(job.page)
+      if (!host) return
+      this.drawnThumbnails.add(job.page)
+      host.replaceChildren(canvas)
+      return
+    }
     canvas.style.top = `${(job.y / job.pageHeight) * 100}%`
     canvas.style.height = `${(job.height / job.pageHeight) * 100}%`
     this.cache.set(job.key, { job, canvas })

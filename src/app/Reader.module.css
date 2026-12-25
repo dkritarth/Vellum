@@ -30,7 +30,8 @@
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
-  padding: 44px 12px 8px;
+  /* Clears the floating highlight button. */
+  padding: 52px 12px 8px;
   border-bottom: 1px solid var(--vellum-border, #2a2a2a);
   background: var(--vellum-surface, #1a1a1a);
   font-size: 12px;
@@ -51,6 +52,11 @@
 .highlightSave button:hover:not(:disabled) {
   color: var(--vellum-text, #eaeaea);
   background: var(--vellum-surface-hover, #222222);
+}
+
+.toolbar button[aria-pressed='true'] {
+  color: var(--vellum-text, #eaeaea);
+  border-color: var(--vellum-accent, #6d8cff);
 }
 
 .toolbar button:disabled,
@@ -140,6 +146,44 @@
   cursor: default;
 }
 
+/* Thumbnails: a narrower sidebar of page pictures. */
+.thumbnails {
+  width: 148px;
+  box-sizing: border-box;
+}
+
+.thumbnail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--vellum-text-dim, #8a8a8a);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.thumbnail:hover,
+.thumbnail[aria-current='page'] {
+  background: var(--vellum-surface-hover, #222222);
+  color: var(--vellum-text, #eaeaea);
+}
+
+.thumbnail[aria-current='page'] .thumbnailPage {
+  outline: 2px solid var(--vellum-accent, #6d8cff);
+}
+
+.thumbnailPage {
+  position: relative;
+  display: block;
+  width: 100%;
+  background: #ffffff;
+}
+
 /* #198: one vertical scroll column holding every page. `.pages` is at
    least as wide as the pane (pages centred) and grows to the widest page
    when zoomed in, so horizontal scroll reaches both edges — the old
@@ -189,6 +233,18 @@
 .canvasHost {
   position: absolute;
   inset: 0;
+}
+
+/* Dark pages: filter everything drawn beneath, except around photos, which
+   PageRaster cuts out with --photo-clip. */
+[data-dark-pages] .canvasHost::after,
+[data-dark-pages] .thumbnailPage::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  backdrop-filter: invert(0.9) hue-rotate(180deg);
+  clip-path: var(--photo-clip, none);
 }
 
 /* A page preview, or one full-width band of a page (PageRaster sets top and
@@ -297,12 +353,29 @@
   mix-blend-mode: multiply;
 }
 
+/* Text marks: a line in currentColor, under or through the text. */
+.underline,
+.strike {
+  position: absolute;
+  background: linear-gradient(currentColor, currentColor) left bottom / 100% max(1.5px, 8%) no-repeat;
+}
+
+.strike {
+  background-position: left 55%;
+}
+
 /* Search hits for the submitted query, on every rendered page. */
 .searchHit {
   position: absolute;
   background: rgba(255, 196, 0, 0.4);
   mix-blend-mode: multiply;
   border-radius: 2px;
+}
+
+/* Multiply would lose the colour on dark paper. */
+[data-dark-pages] .highlightRect,
+[data-dark-pages] .searchHit {
+  mix-blend-mode: screen;
 }
 
 .highlightRectFlash {

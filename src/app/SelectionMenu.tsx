@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { HighlightColor } from './ReaderToolbar'
+import type { MarkStyle } from './readerText'
 import styles from './SelectionMenu.module.css'
 
 const SWATCH_HEX: Record<HighlightColor, string> = {
@@ -22,6 +23,7 @@ export interface SelectionMenuProps {
   onAddToChat: () => void
   onExplain: () => void
   onHighlight: (color: HighlightColor) => void
+  onMark?: (style: MarkStyle) => void
   onClose: () => void
 }
 
@@ -34,6 +36,7 @@ export function SelectionMenu({
   onAddToChat,
   onExplain,
   onHighlight,
+  onMark,
   onClose,
 }: SelectionMenuProps): JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -91,6 +94,16 @@ export function SelectionMenu({
             />
           ))}
         </div>
+      ) : null}
+      {canHighlight && onMark ? (
+        <>
+          <button type="button" className={styles.actionButton} aria-label="Underline" title="Underline" onClick={() => onMark('underline')}>
+            <u>U</u>
+          </button>
+          <button type="button" className={styles.actionButton} aria-label="Strike out" title="Strike out" onClick={() => onMark('strike')}>
+            <s>S</s>
+          </button>
+        </>
       ) : null}
     </div>
   )

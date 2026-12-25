@@ -11,7 +11,9 @@ export type RasterRequest =
   | { type: 'cancel'; id: number }
 
 export type RasterReply =
-  | { type: 'drawn'; id: number; bitmap: ImageBitmap }
+  /** `images`: where the page's images are, when the raster was a whole page
+   * (pdf.js's imageCoordinates, see darkPages). */
+  | { type: 'drawn'; id: number; bitmap: ImageBitmap; images?: number[] }
   /** The page uses a feature only the DOM can draw; draw it on the UI thread. */
   | { type: 'needs-dom'; id: number }
   | { type: 'cancelled'; id: number }
@@ -129,19 +131,22 @@ async function draw(id: number, job: RasterJob): Promise<void> {
     const page = await doc.getPage(job.page)
     if (run.cancelled) return scope.postMessage({ type: 'cancelled', id })
     const canvas = new OffscreenCanvas(job.width, job.height)
+    const wholePage = job.height === job.pageHeight
     usedDomFilter = false
     run.task = page.render({
       canvas: canvas as unknown as HTMLCanvasElement,
       canvasContext: canvas.getContext('2d') as unknown as CanvasRenderingContext2D,
       viewport: page.getViewport({ scale: job.scale }),
       transform: [job.outputScale, 0, 0, job.outputScale, 0, -job.y],
+      recordImages: wholePage,
     })
     await run.task.promise
     run.task = null
     if (usedDomFilter) scope.postMessage({ type: 'needs-dom', id })
     else {
       const bitmap = canvas.transferToImageBitmap()
-      scope.postMessage({ type: 'drawn', id, bitmap }, [bitmap])
+      const images = wholePage ? Array.from((page.imageCoordinates as ArrayLike<number> | null) ?? []) : undefined
+      scope.postMessage({ type: 'drawn', id, bitmap, images }, [bitmap])
     }
     recentPages = [...recentPages.filter((n) => n !== job.page), job.page]
     if (recentPages.length > KEPT_PAGES) {

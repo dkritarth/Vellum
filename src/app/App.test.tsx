@@ -409,6 +409,27 @@ describe('chat navigation ownership', () => {
     expect(window.vellum.askOpen).toHaveBeenCalledTimes(1)
     expect(window.vellum.askOpen).toHaveBeenLastCalledWith({ slug: 'paper-b', sessionId: 2 })
   })
+  it('reveals a collapsed paper panel when selecting a chat', async () => {
+    const { user, chat } = await setup()
+    await user.click(screen.getByRole('button', { name: 'Hide paper panel' }))
+    await user.click(chat(1))
+    expect(await screen.findByRole('tab', { name: 'Ask' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('honors a chat click while New chat is pending', async () => {
+    const { user, chat } = await setup()
+    let finish!: () => void
+    window.vellum.askNewChat = vi.fn().mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ session: { id: 9, paperSlug: 'paper-a', backend: 'codex' } })
+    }))
+    await user.click(chat(1))
+    await user.click(screen.getByRole('button', { name: 'New chat' }))
+    await user.click(chat(1))
+    await act(async () => finish())
+    expect(chat(1)).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByLabelText('Ask a question')).toBeEnabled()
+  })
+
   it('reopens the selected chat after New chat moved Ask away from it', async () => {
     const { user, chat } = await setup()
     window.vellum.askNewChat = vi.fn().mockResolvedValue({

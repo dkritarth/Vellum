@@ -112,6 +112,7 @@ export function App(): JSX.Element {
           setSelectedChatSessionId(session.id)
           setChatNavigationNonce((nonce) => nonce + 1)
         }
+        setPanelCollapsed('right', false)
         setRightPanelTab('Ask')
       } else {
         setChatBanner(`Chat "${session.title}" references paper "${session.paperSlug}" which was not found in your library.`)

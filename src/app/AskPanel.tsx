@@ -272,6 +272,7 @@ export function AskPanel({
     setError(null)
     setSending(false)
     setSwitchingSession(true)
+    sessionDisplayed.current?.(null)
     activeRequestId.current = null
 
     window.vellum
@@ -286,6 +287,7 @@ export function AskPanel({
       })
       .catch((err: unknown) => {
         if (generation === contextGeneration.current) {
+          sessionDisplayed.current?.(displayedSessionId.current)
           setError(err instanceof Error ? err.message : String(err))
         }
       })

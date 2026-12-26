@@ -125,6 +125,8 @@ describe('extractPaper', () => {
     const req = client.session?.requests[0]
     expect(req?.contextFiles).toEqual(['/data/papers/x/paper.md'])
     expect(req?.text).toContain('JSON')
+    expect(req?.text).toContain('attached paper')
+    expect(req?.text).not.toContain('using your file tools')
   })
 
   it('reassembles JSON streamed across multiple text chunks', async () => {
@@ -299,12 +301,16 @@ describe('extractPaper backend fallback', () => {
     expect(tried).toEqual(['claude', 'codex'])
   })
 
-  it('retries on the next backend when the first turn returns no metadata', async () => {
+  it.each([
+    [textUpdate('I could not read the file.'), doneUpdate],
+    [textUpdate('{"sections":[],"metadata":{"authors":[],"title":" "}}'), doneUpdate],
+    [textUpdate(HAPPY_JSON), { kind: 'error', data: { message: 'interrupted' } } as AcpUpdate],
+  ])('retries unusable metadata on the next backend (case %#)', async (first, last) => {
     const tried: string[] = []
     const client: AcpClient = {
       async newSession(backend) {
         tried.push(backend)
-        return new FakeSession(backend === 'codex' ? [textUpdate('I could not read the file.'), doneUpdate] : [textUpdate(HAPPY_JSON), doneUpdate])
+        return new FakeSession(backend === 'codex' ? [first, last] : [textUpdate(HAPPY_JSON), doneUpdate])
       },
     }
     const result = await extractPaper('/data/papers/x/paper.md', { client })

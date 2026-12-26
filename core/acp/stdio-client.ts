@@ -206,9 +206,8 @@ const CODEX_WEB_SEARCH = 'disabled'
  * (the bwrap fs helper cannot start). So the shell tools are removed instead:
  * with `shell_tool` and `unified_exec` both off, the model's tool list (read
  * from the Codex rollout) has no command runner, and a request to read an
- * absolute path was answered "no file or shell reader exposed". Papers up to
- * MAX_EMBEDDED_CONTEXT_BYTES are embedded in the prompt, so grounding does not
- * need the shell; larger papers are only linked and Codex cannot open them.
+ * absolute path was answered "no file or shell reader exposed". Codex receives paper text directly
+ * through readCodexContext, without needing a shell.
  * Other default-on features that can reach a browser, the screen, the network
  * or other code without a `session/request_permission` are forced off too:
  * browser_use (+ _external, _full_cdp_access), computer_use, in_app_browser,
@@ -246,41 +245,16 @@ export const CODEX_RESTRICTED_FEATURES = {
   in_app_updates: false,
 } as const
 
-/** Claude Code settings keys that carry sign-in or model choice, not policy.
- * With no setting sources the CLI cannot find a user's `apiKeyHelper` or
- * gateway `env`, so these are re-supplied through the programmatic settings tier. */
-const CLAUDE_FORWARDED_SETTING_KEYS = ['apiKeyHelper', 'env', 'model', 'awsAuthRefresh', 'awsCredentialExport', 'forceLoginMethod', 'forceLoginOrgUUID'] as const
-
-/** `session/new` _meta for Claude. claude-agent-acp hard-codes
- * `settingSources: ["user","project","local"]` but spreads
- * `_meta.claudeCode.options` over it (v1/acp-agent.js). Claude Code matches
- * allow rules (`Read(//**)`, `Bash(*)`) in those files before `canUseTool`, so
- * with them loaded a permissive user setting skips requestPermission and the
- * policy entirely (live probe: canary read through Read and Bash, 0 permission
- * lines). An empty `settingSources` drops them, along with user hooks, plugins
- * and MCP servers. It also drops sign-in config (`apiKeyHelper`, gateway
- * `env`) which, on a host that signs in that way, makes the session fail with
- * "OAuth session expired". So only the auth/model keys of the user's
- * settings.json are re-supplied as programmatic `settings`; permission rules
- * are never copied. */
+/** Use the signed-in CLI. Forward only the model preference, never user
+ * permission rules, hooks, credential helpers or environment overrides. */
 export function buildClaudeSessionMeta(sourceEnv: NodeJS.ProcessEnv = process.env): { claudeCode: { options: { settingSources: string[]; settings?: Record<string, unknown> } } } {
   const options: { settingSources: string[]; settings?: Record<string, unknown> } = { settingSources: [] }
   try {
     const configDir = sourceEnv.CLAUDE_CONFIG_DIR?.trim() || join(sourceEnv.HOME ?? homedir(), '.claude')
     const parsed: unknown = JSON.parse(readFileSync(join(configDir, 'settings.json'), 'utf8'))
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      const settings: Record<string, unknown> = {}
-      for (const key of CLAUDE_FORWARDED_SETTING_KEYS) {
-        const value = (parsed as Record<string, unknown>)[key]
-        if (value === undefined) continue
-        if (key === 'env' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-          const env = Object.fromEntries(Object.entries(value).filter(([name]) => !PERMISSION_ENV_PATTERN.test(name)))
-          if (Object.keys(env).length > 0) settings.env = env
-        } else if (key !== 'env') {
-          settings[key] = value
-        }
-      }
-      if (Object.keys(settings).length > 0) options.settings = settings
+      const model = (parsed as Record<string, unknown>).model
+      if (typeof model === 'string' && model.trim()) options.settings = { model }
     }
   } catch {
     // No readable settings file: nothing to forward.
@@ -430,7 +404,7 @@ export function mapSessionUpdate(update: SessionUpdate): AcpUpdate {
   }
 }
 
-/** Largest context file embedded into a prompt as text. Bigger files are
+/** Default limit for adapters with file tools. Bigger files are
  * sent as a link only, and the agent reads them with its own file tools. */
 export const MAX_EMBEDDED_CONTEXT_BYTES = 512 * 1024
 
@@ -444,6 +418,17 @@ export function readEmbeddableContext(path: string): string | null {
   } catch {
     return null
   }
+}
+
+// Read-only Codex has no shell for following links. Bound the payload, and
+// fail visibly instead of asking for a grounded answer without the paper.
+function readCodexContext(path: string): string {
+  const stat = statSync(path)
+  if (!stat.isFile()) throw new Error('Paper context must be a regular file.')
+  if (stat.size > 2 * 1024 * 1024) {
+    throw new Error('Paper text is too large for read-only Codex (2 MiB limit).')
+  }
+  return readFileSync(path, 'utf8')
 }
 
 /** Builds the ACP prompt. Each context file is always linked. When the agent
@@ -707,8 +692,9 @@ class StdioAcpSession implements AcpSession {
       if (text !== null) embeddedThisTurn.push(path)
       return text
     }
-    this.connection
-      .prompt({ sessionId: this.sessionId, prompt: toPromptBlocks(req, embed) })
+    // Route local context errors through the same cleanup as adapter failures.
+    const send = async () => this.connection.prompt({ sessionId: this.sessionId, prompt: toPromptBlocks(req, embed) })
+    send()
       .then((res) => {
         if (settled) return
         settled = true
@@ -934,7 +920,7 @@ export class StdioAcpClient implements AcpClient {
         turnMs,
         tracker.message,
         embeddedContext,
-        readEmbeddableContext,
+        backend === 'codex' ? readCodexContext : readEmbeddableContext,
         removeEphemeralCwd,
       )
       const required = SAFE_SESSION_MODE[backend]

@@ -230,6 +230,8 @@ try {
     const quote = await selectText('Abstract')
     assert(quote.length > 3)
     await button('Add to chat').click()
+    // React inserts the selection in an effect after the menu click.
+    await window.waitForFunction((text) => document.querySelector('[aria-label="Ask a question"]')?.value.includes(text), quote)
     assert((await composer().inputValue()).includes(quote))
     const count = await answers().count()
     await composer().fill((await composer().inputValue()) + '\nWhat architecture does this paper introduce? Answer in two sentences with a section reference.')

@@ -58,6 +58,43 @@ describe('collections repo [L2-01]', () => {
     expect(() => createCollection(db, { name: 'Child', parentId: 999 })).toThrow(/does not exist/)
   })
 
+  it('rejects a name already used by a sibling, ignoring case (#285)', () => {
+    const ml = createCollection(db, { name: 'ML' })
+    createCollection(db, { name: 'Transformers', parentId: ml.id })
+    expect(() => createCollection(db, { name: 'transformers ', parentId: ml.id })).toThrow('A collection named "transformers" already exists here.')
+    // The same name under another parent, or at the top level, is fine.
+    const top = createCollection(db, { name: 'Transformers' })
+    const other = createCollection(db, { name: 'Vision', parentId: ml.id })
+    expect(() => renameCollection(db, other.id, 'TRANSFORMERS')).toThrow(/already exists here/)
+    // Renaming a collection to its own name (any case) is allowed.
+    expect(() => renameCollection(db, other.id, 'vision')).not.toThrow()
+    expect(() => moveCollection(db, top.id, ml.id)).toThrow(/already exists here/)
+  })
+
+  it('checks accented names at the root on create, rename and move', () => {
+    const root = createCollection(db, { name: 'École' })
+    const other = createCollection(db, { name: 'Other' })
+    const child = createCollection(db, { name: 'école', parentId: root.id })
+    expect(() => createCollection(db, { name: ' école ' })).toThrow('A collection named "école" already exists here.')
+    expect(() => renameCollection(db, other.id, 'ÉCOLE')).toThrow(/already exists here/)
+    expect(() => moveCollection(db, child.id, null)).toThrow(/already exists here/)
+    expect(createCollection(db, { name: 'Ecole' }).name).toBe('Ecole')
+  })
+
+  it('handles case changes that expand a letter', () => {
+    createCollection(db, { name: 'Straße' })
+    expect(() => createCollection(db, { name: 'STRASSE' })).toThrow(/already exists here/)
+  })
+
+  it('allows a self-rename among legacy duplicates but rejects new duplicates', () => {
+    const root = createCollection(db, { name: 'Vision' })
+    db.prepare('INSERT INTO collections (name) VALUES (?)').run(' Vision ')
+    renameCollection(db, root.id, 'VISION')
+    expect(listCollections(db).find(c => c.id === root.id)?.name).toBe('VISION')
+    renameCollection(db, root.id, 'Other')
+    expect(() => createCollection(db, { name: 'vision' })).toThrow(/already exists here/)
+  })
+
   it('rejects cycles and self-parenting when moving collections', () => {
     const c1 = createCollection(db, { name: 'Level 1' })
     const c2 = createCollection(db, { name: 'Level 2', parentId: c1.id })

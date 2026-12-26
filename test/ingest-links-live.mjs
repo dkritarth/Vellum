@@ -1,6 +1,5 @@
 // Live check for pasted link forms: an arXiv DOI URL and an arXiv abs URL
-// with a query string both add the same arXiv paper through Add Paper, and a
-// tracking-parameter DOI link resolves through Crossref. Needs network.
+// with a query and fragment both add the same arXiv paper. Needs network.
 // Usage: xvfb-run -a node test/ingest-links-live.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

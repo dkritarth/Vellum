@@ -262,4 +262,17 @@ describe('classifyInput', () => {
     const result = classifyInput(url)
     expect(result).toEqual(classifyInput(localPdfPath))
   })
+
+  it('normalizes uppercase version markers in pasted arXiv identifiers', () => {
+    const expected = classifyInput('1706.03762v7')
+    expect(classifyInput('10.48550/ARXIV.1706.03762V7')).toEqual(expected)
+    expect(classifyInput('https://arxiv.org/pdf/1706.03762V7.pdf')).toEqual(expected)
+  })
+
+  it('ignores empty URL delimiters without changing generic PDF queries', () => {
+    expect(classifyInput('https://arxiv.org/abs/1706.03762?#')).toEqual(classifyInput('1706.03762'))
+    expect(classifyInput('https://doi.org/10.1000/foo?')).toEqual(classifyInput('10.1000/foo'))
+    const url = 'https://example.org/paper.pdf?version=2'
+    expect(classifyInput(url).value).toBe(url)
+  })
 })

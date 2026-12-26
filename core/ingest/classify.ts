@@ -24,7 +24,7 @@ export interface ClassifiedInput {
 
 // Matches modern arXiv ids and arxiv.org URLs.
 // New style: 4 digits . 4-5 digits, optional version suffix (vN).
-const ARXIV_ID_RE = /^(\d{4}\.\d{4,5})(v\d+)?$/
+const ARXIV_ID_RE = /^(\d{4}\.\d{4,5})(v\d+)?$/i
 const ARXIV_URL_RE =
   /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/(?<id>\d{4}\.\d{4,5})(?<version>v\d+)?(?:\.pdf)?\/?$/i
 
@@ -53,7 +53,7 @@ function withoutQueryOnIdentityHosts(input: string): string {
   } catch {
     return input
   }
-  if (!IDENTITY_HOST_RE.test(url.hostname) || (!url.search && !url.hash)) return input
+  if (!IDENTITY_HOST_RE.test(url.hostname) || !/[?#]/.test(input)) return input
   return `${url.protocol}//${url.host}${url.pathname}`
 }
 
@@ -94,11 +94,12 @@ export function classifyInput(raw: string): ClassifiedInput {
 
   const arxivUrlMatch = trimmed.match(ARXIV_URL_RE)
   if (arxivUrlMatch?.groups) {
-    const id = arxivUrlMatch.groups.id + (arxivUrlMatch.groups.version ?? '')
+    const id = arxivUrlMatch.groups.id + (arxivUrlMatch.groups.version ?? '').toLowerCase()
     return { kind: 'arxiv', slug: `arxiv-${id}`, value: id }
   }
   if (ARXIV_ID_RE.test(trimmed)) {
-    return { kind: 'arxiv', slug: `arxiv-${trimmed}`, value: trimmed }
+    const id = trimmed.toLowerCase()
+    return { kind: 'arxiv', slug: `arxiv-${id}`, value: id }
   }
 
   const legacyId = trimmed.match(LEGACY_ARXIV_URL_RE)?.[1] ?? trimmed

@@ -19,11 +19,13 @@
 // Re-ingest updates files and metadata through the same paper slug.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import fs from 'node:fs'
 import { join } from 'node:path'
 
 import type { Database } from 'better-sqlite3'
 
 import type { AcpBackend, AcpClient } from '../acp/client.js'
+import { backendOrder } from '../acp/fallback.js'
 import type { PaperRecord } from '../library/repo.js'
 import { getPaper, upsertPaper } from '../library/repo.js'
 import { classifyInput } from './classify.js'
@@ -74,7 +76,10 @@ export interface IngestOptions {
   /** Injectable ACP client for the extract step. Defaults to StdioAcpClient
    * (spawns a real adapter) inside extractPaper() — tests must pass a fake. */
   client?: AcpClient
-  backend?: AcpBackend
+  /** Preferred backend(s) for metadata extraction and summary. Others are
+   * tried after them, so a missing or signed-out adapter does not degrade
+   * every import (see core/acp/fallback.ts). */
+  backend?: AcpBackend | readonly AcpBackend[]
 }
 
 const DEFAULT_DATA_DIR = 'data'
@@ -113,6 +118,68 @@ function resolveIngestSource(
   }).immediate()
 }
 
+/** PDF readers accept a `%PDF-` header anywhere in the first 1024 bytes. */
+function looksLikePdf(bytes: Uint8Array): boolean {
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 1024))
+  return head.includes('%PDF-')
+}
+
+/** Reject non-PDF bytes with an actionable message before PDF.js parses them.
+ * Publishers often serve landing or sign-in pages as text/plain or
+ * application/octet-stream, which pass the content-type check in fetch.ts. */
+function assertPdfBytes(input: ClassifiedInput, bytes: Uint8Array): void {
+  if (looksLikePdf(bytes)) return
+  if (input.kind === 'local_pdf') {
+    throw new Error(`ingest: ${input.value} is not a PDF file`)
+  }
+  throw new Error(
+    `The download did not return a PDF (it looks like a web page or another file type). ` +
+    'Supply a direct PDF URL or download the PDF and import the local file.',
+  )
+}
+
+/** Whether a re-ingest of unchanged bytes should keep the stored outline:
+ * when extraction found no sections, or when degraded output (some entries
+ * malformed) salvaged fewer sections than the stored outline has. */
+function keepStoredSections(extracted: { sections: unknown[]; degraded: boolean }, stored: unknown[] | undefined): boolean {
+  if (!stored || stored.length === 0) return false
+  if (extracted.sections.length === 0) return true
+  return extracted.degraded && extracted.sections.length < stored.length
+}
+
+/** Retain missing identifiers only when the same name is unique on both lists. */
+function mergeOrcids(metadata: IngestMetadata, stored: PaperRecord): (string | null)[] | undefined {
+  if (!stored.authorOrcids) return metadata.authorOrcids
+  const ids = new Map<string, string | null>()
+  stored.authors.forEach((name, index) => {
+    ids.set(name, ids.has(name) ? null : stored.authorOrcids?.[index] ?? null)
+  })
+  const seen = new Set<string>()
+  for (const name of metadata.authors) {
+    if (seen.has(name)) ids.delete(name)
+    seen.add(name)
+  }
+  const merged = metadata.authors.map((name, index) => metadata.authorOrcids?.[index] ?? ids.get(name) ?? null)
+  return merged.some(Boolean) ? merged : metadata.authorOrcids
+}
+
+function sameBytes(path: string | undefined, bytes: Uint8Array): boolean {
+  if (!path) return false
+  try {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).equals(fs.readFileSync(path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return false
+  }
+}
+
+let lastWorkingBackend: AcpBackend | undefined
+
+/** Test seam: forget the backend remembered from earlier imports. */
+export function resetIngestBackendMemory(): void {
+  lastWorkingBackend = undefined
+}
+
 /**
  * Ingest a paper end-to-end: classify -> fetch -> convert -> extract -> write
  * files + DB row. See module comment for the idempotency guarantee.
@@ -124,6 +191,7 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
 
   const classified: ClassifiedInput = classifyInput(raw)
   const fetched = await fetchSource(classified)
+  assertPdfBytes(classified, fetched.pdfBytes)
   // convertPdfToMarkdown's PDF.js backend (unpdf) detaches/transfers the
   // ArrayBuffer it's given while parsing — pass it a copy so
   // fetched.pdfBytes stays intact for the paper.pdf write below.
@@ -137,13 +205,19 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     // Sequential writes settle before cleanup even if one fails.
     await writeFile(candidate.pdfPath, fetched.pdfBytes)
     await writeFile(candidate.mdPath, markdown)
-    const extracted = await extractPaper(candidate.mdPath, { client: options.client, backend: options.backend })
-    const summary = await summarizePaper(candidate.mdPath, { client: options.client, backend: options.backend })
+    // A chat preference takes precedence over any earlier background import.
+    const preferred = backendOrder(options.backend ?? lastWorkingBackend)
+    const extracted = await extractPaper(candidate.mdPath, { client: options.client, backend: preferred })
+    if (extracted.backend) lastWorkingBackend = extracted.backend
+    // Start the summary on whichever backend just worked for extraction.
+    const summaryBackends = extracted.backend ? backendOrder([extracted.backend, ...preferred]) : preferred
+    const summary = await summarizePaper(candidate.mdPath, { client: options.client, backend: summaryBackends })
 
     // Prefer the agent's paper.md-derived metadata (extract.ts); fall back to
     // the raw fetch-time metadata (arXiv/Crossref) for whatever the agent
     // didn't find.
-    const finalAuthors = extracted.metadata.authors ?? fetched.metadata?.authors ?? []
+    const extractedAuthors = extracted.metadata.authors?.filter(name => name.trim())
+    const finalAuthors = extractedAuthors?.length ? extractedAuthors : fetched.metadata?.authors ?? []
 
     // ORCIDs are a fetch-only signal (Crossref), positionally aligned to
     // fetched.metadata.authors — NOT to whatever the agent-extracted authors
@@ -165,9 +239,9 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     // not produce an untitled paper. Without agent or fetch metadata, guess the
     // title from the PDF's first page, then fall back to the file name so the
     // title is never empty and never a raw filesystem path.
+    const sourcedTitle = nonBlank(extracted.metadata.title) ?? nonBlank(fetched.metadata?.title)
     const title =
-      nonBlank(extracted.metadata.title) ??
-      nonBlank(fetched.metadata?.title) ??
+      sourcedTitle ??
       (await guessPdfTitle(fetched.pdfBytes.slice())) ??
       fallbackTitle(classified)
 
@@ -175,8 +249,8 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
       title,
       authors: finalAuthors,
       year: extracted.metadata.year ?? fetched.metadata?.year,
-      venue: extracted.metadata.venue ?? fetched.metadata?.venue,
-      abstract: extracted.metadata.abstract ?? fetched.metadata?.abstract,
+      venue: nonBlank(extracted.metadata.venue) ?? nonBlank(fetched.metadata?.venue),
+      abstract: nonBlank(extracted.metadata.abstract) ?? nonBlank(fetched.metadata?.abstract),
       authorOrcids,
     }
 
@@ -185,6 +259,26 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     const { slug, pdfPath, mdPath } = withPaperPublication(candidate, (publish) => options.db.transaction(() => {
       const paths = resolveIngestSource(classified, fetched.pdfBytes, { db: options.db, dataDir })
       const { slug, pdfPath, mdPath } = paths
+      // Re-ingest refreshes metadata but never regresses it: when this run
+      // could not produce a field (agent unavailable, degraded output,
+      // summary failure), keep the stored value. The added date is the first
+      // ingest's, so re-adding does not reorder the library.
+      const stored = getPaper(options.db, slug)
+      // Stored metadata describes the stored PDF. When the bytes changed it
+      // may describe a different document, so only the added date carries.
+      const existing = stored && sameBytes(stored.pdfPath, fetched.pdfBytes) ? stored : undefined
+      if (existing) {
+        if (!sourcedTitle) metadata.title = existing.title
+        if (metadata.authors.length === 0) {
+          metadata.authors = existing.authors
+          metadata.authorOrcids = existing.authorOrcids
+        } else {
+          metadata.authorOrcids = mergeOrcids(metadata, existing)
+        }
+        metadata.year ??= existing.year
+        metadata.venue ??= existing.venue
+        metadata.abstract ??= existing.abstract
+      }
       const record: PaperRecord = {
         slug,
         title: metadata.title,
@@ -194,11 +288,11 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
         doi: classified.kind === 'doi' ? classified.value : undefined,
         arxivId: classified.kind === 'arxiv' ? classified.value : undefined,
         abstract: metadata.abstract,
-        summary,
+        summary: summary ?? existing?.summary,
         mdPath,
         pdfPath,
-        sections: extracted.sections,
-        addedAt: new Date().toISOString(),
+        sections: keepStoredSections(extracted, existing?.sections) ? existing!.sections : extracted.sections,
+        addedAt: stored?.addedAt ?? new Date().toISOString(),
         authorOrcids: metadata.authorOrcids,
       }
       publish(paths)

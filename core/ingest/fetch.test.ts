@@ -239,7 +239,7 @@ describe('fetchSource', () => {
     await expect(fetchSource({
       kind: 'doi', slug: 'doi-plos', value: '10.1371/journal.pone.0000308',
     }, { lookup: async () => [{ address: '93.184.216.34', family: 4 }] }))
-      .rejects.toThrow('DOI PDF resolved to a web page, not a PDF. Supply a direct PDF URL or download the PDF and import the local file.')
+      .rejects.toThrow('DOI PDF did not return a PDF. It resolved to a web page. Supply a direct PDF URL or download the PDF and import the local file.')
   })
 
   it('fetches raw PDF bytes for a direct pdf_url with no metadata', async () => {

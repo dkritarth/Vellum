@@ -173,21 +173,6 @@ export function restoreZoomAnchor(viewport: HTMLElement, anchor: ZoomAnchor): vo
   viewport.scrollTop += dy
 }
 
-/** Largest canvas backing store (in device pixels) a single page may use.
- * Bounds memory at high zoom on HiDPI screens (a 300% US-Letter page at
- * DPR 2 would otherwise need ~17M px, ~70MB). */
-export const MAX_CANVAS_PIXELS = 16_777_216
-
-/** Device-pixel multiplier for a page canvas of `cssWidth` x `cssHeight`:
- * `devicePixelRatio`, reduced if needed to stay under `MAX_CANVAS_PIXELS`. */
-export function canvasOutputScale(cssWidth: number, cssHeight: number, devicePixelRatio: number): number {
-  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1
-  const area = cssWidth * cssHeight
-  if (area <= 0) return dpr
-  const maxScale = Math.sqrt(MAX_CANVAS_PIXELS / area)
-  return Math.min(dpr, maxScale)
-}
-
 /**
  * Scroll `viewport` (only — never its ancestors, unlike
  * `Element.scrollIntoView`) so `target` is visible: vertically centred when

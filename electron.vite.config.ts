@@ -40,6 +40,8 @@ export default defineConfig({
   },
   renderer: {
     root: 'src',
+    // The page drawing worker is a module worker, as pdf.js itself needs.
+    worker: { format: 'es' },
     plugins: [react(), pdfAssets(['standard_fonts', 'wasm'])],
     resolve: {
       alias: { '@renderer': resolve('src') },

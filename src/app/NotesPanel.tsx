@@ -31,7 +31,7 @@ const SAVE_DEBOUNCE_MS = 500
 // Notes tab) as well as a paper switch.
 const unsavedNotes = new Map<string, { body: string; write: number }>()
 // A tab can reopen in a new component before the old save settles.
-const openEditors = new Map<string, (draft: string) => void>()
+const openEditors = new Map<string, { restore: (draft: string) => void; saved: () => void }>()
 // Latest write (save or clear) started per paper. A failed leave-time save
 // is kept only while no newer write has started for that paper, and any
 // write that succeeds drops what was kept from older ones, so stale text
@@ -45,6 +45,12 @@ function startNoteWrite(slug: string): number {
   return noteWriteSeq
 }
 
+function recoverDraft(slug: string, body: string, write: number): void {
+  if (latestNoteWrite.get(slug) !== write) return
+  unsavedNotes.set(slug, { body, write })
+  openEditors.get(slug)?.restore(body)
+}
+
 function noteWriteSucceeded(slug: string, write: number): void {
   const kept = unsavedNotes.get(slug)
   if (kept && kept.write <= write) unsavedNotes.delete(slug)
@@ -54,6 +60,7 @@ function noteWriteSucceeded(slug: string, write: number): void {
 export function clearUnsavedNotes(): void {
   unsavedNotes.clear()
   latestNoteWrite.clear()
+  openEditors.clear()
 }
 
 type LoadStatus = 'loading' | 'ready' | 'error'
@@ -99,11 +106,7 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
     const write = startNoteWrite(outgoingSlug)
     window.vellum.notesSave({ slug: outgoingSlug, body: pendingBody })
       .then(() => noteWriteSucceeded(outgoingSlug, write))
-      .catch(() => {
-        if (latestNoteWrite.get(outgoingSlug) !== write) return
-        unsavedNotes.set(outgoingSlug, { body: pendingBody, write })
-        openEditors.get(outgoingSlug)?.(pendingBody)
-      })
+      .catch(() => recoverDraft(outgoingSlug, pendingBody, write))
   }, [])
 
   // Reload the note whenever the open paper changes. This cleanup fires both
@@ -137,7 +140,14 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
           setStatus('idle')
           setMutationError('save')
         }
-        openEditors.set(slug, restoreDraft)
+        openEditors.set(slug, {
+          restore: restoreDraft,
+          saved: () => {
+            dirtyRef.current = false
+            setMutationError(null)
+            setStatus('saved')
+          },
+        })
         const unsaved = unsavedNotes.get(slug)?.body
         if (unsaved !== undefined) {
           // A leave-time save of this note failed: show that text, not the
@@ -180,19 +190,26 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
 
   // Autosave and explicit retry share the same ownership checks. A new edit
   // retires earlier results without changing the draft in the editor.
-  const saveNote = useCallback((paperSlug: string, next: string, generation: number, revision: number) => {
+  const saveNote = useCallback((paperSlug: string, next: string, generation: number, revision: number, retry = false) => {
     dirtyRef.current = false
     setMutationError(null)
     setStatus('saving')
     const write = startNoteWrite(paperSlug)
     window.vellum.notesSave({ slug: paperSlug, body: next })
       .then(() => {
+        if (retry && latestNoteWrite.get(paperSlug) === write && unsavedNotes.has(paperSlug)) {
+          openEditors.get(paperSlug)?.saved()
+        }
         noteWriteSucceeded(paperSlug, write)
         if (generation !== paperGeneration.current || revision !== editRevision.current) return
         setStatus('saved')
       })
       .catch(() => {
-        if (generation !== paperGeneration.current || revision !== editRevision.current) return
+        if (generation !== paperGeneration.current) {
+          if (!retry) recoverDraft(paperSlug, next, write)
+          return
+        }
+        if (revision !== editRevision.current) return
         dirtyRef.current = true
         setStatus('idle')
         setMutationError('save')
@@ -258,7 +275,7 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
             : 'Could not clear this note. Your text has been restored.'}</p>
           <button type="button" className={styles.clearButton} onClick={() => {
             if (mutationError === 'clear') clearNote()
-            else saveNote(slug, bodyRef.current, paperGeneration.current, ++editRevision.current)
+            else saveNote(slug, bodyRef.current, paperGeneration.current, ++editRevision.current, true)
           }}>
             {mutationError === 'clear' ? 'Retry Clear' : 'Retry save'}
           </button>
@@ -273,6 +290,8 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
         onChange={(event) => {
           if (!canEdit) return
           const next = event.target.value
+          // Retire the previous save immediately, before the debounce timer fires.
+          latestNoteWrite.delete(slug)
           unsavedNotes.delete(slug)
           setBody(next)
           bodyRef.current = next

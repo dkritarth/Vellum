@@ -193,6 +193,7 @@ try {
   await noteIs((await read(a.slug)).body)
   await release()
   await noteIs('A draft before leaving Notes')
+  await window.getByRole('alert').filter({ hasText: 'Could not save this note' }).waitFor()
   await window.getByRole('button', { name: 'Retry save' }).click()
   await saved()
   assert.equal((await read(a.slug)).body, 'A draft before leaving Notes')

@@ -854,7 +854,7 @@ describe('ingest', () => {
       }))
 
       await expect(ingest(doi, { db, dataDir: tmpDir, client }))
-        .rejects.toThrow(/DOI PDF resolved to a web page.*direct PDF URL/)
+        .rejects.toThrow(/DOI PDF did not return a PDF.*web page.*direct PDF URL/)
       expect(client.session).toBeUndefined()
       expect(listPapers(db)).toEqual(rows)
       expect(getNote(db, paper.slug)).toEqual(note)

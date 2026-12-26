@@ -132,7 +132,7 @@ function assertPdfBytes(input: ClassifiedInput, bytes: Uint8Array): void {
     throw new Error(`ingest: ${input.value} is not a PDF file`)
   }
   throw new Error(
-    `ingest: ${input.value} did not return a PDF (it looks like a web page or another file type). ` +
+    `The download did not return a PDF (it looks like a web page or another file type). ` +
     'Supply a direct PDF URL or download the PDF and import the local file.',
   )
 }

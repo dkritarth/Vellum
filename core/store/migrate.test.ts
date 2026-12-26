@@ -268,7 +268,8 @@ describe('runMigrations', () => {
       { version: 2, sql: 'CREATE TABLE b (id INTEGER PRIMARY KEY);' },
     ]
     const first = new Database(path)
-    const second = new Database(path)
+    const statements: string[] = []
+    const second = new Database(path, { verbose: sql => statements.push(String(sql)) })
     try {
       runMigrations(first, migrations.slice(0, 1))
       // `second` reads user_version = 1, then `first` applies version 2
@@ -284,6 +285,8 @@ describe('runMigrations', () => {
         return result
       }) as typeof second.pragma
       expect(() => runMigrations(second, migrations)).not.toThrow()
+      expect(raced).toBe(true)
+      expect(statements).toEqual(['PRAGMA user_version', 'BEGIN IMMEDIATE', 'PRAGMA user_version', 'COMMIT'])
       expect(read('user_version', { simple: true })).toBe(2)
     } finally {
       first.close()

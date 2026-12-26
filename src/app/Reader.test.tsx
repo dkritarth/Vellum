@@ -983,35 +983,35 @@ describe('Reader document ownership and search errors (ported stack)', () => {
   it('waits for a page text-layer load before destroying the worker (#269)', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
-    let gatedCalls = 0
+    // Hold the outline so indexing can't start until the page requests text.
+    let finishOutline!: () => void
+    const outline = new Promise<void>(resolve => { finishOutline = resolve })
+    const page = fakePage('Paper A')
+    const getTextContent = vi.fn(page.getTextContent).mockImplementationOnce(async () => {
+      await gate
+      return page.getTextContent()
+    })
     const destroy = vi.fn().mockResolvedValue(undefined)
+    const destroyB = vi.fn().mockResolvedValue(undefined)
     getDocumentMock.mockReturnValueOnce({
       promise: Promise.resolve({
-        ...(fakePdfDoc() as object),
-        getPage: (pageNumber: number) => {
-          const page = fakePage(PAGE_TEXT[pageNumber - 1] ?? '')
-          return Promise.resolve({
-            ...page,
-            getTextContent: async () => {
-              // Hold only the text-layer loads (called from ReaderPage), not
-              // the Reader's own reference-index pass, which is already waited for.
-              if (new Error().stack?.includes('ReaderPage')) {
-                gatedCalls += 1
-                await gate
-              }
-              return page.getTextContent()
-            },
-          })
-        },
+        numPages: 1,
+        getPage: async () => ({ ...page, getTextContent }),
+        getOutline: async () => { await outline; return null },
       }),
       destroy,
     })
-    getDocumentMock.mockReturnValueOnce({ promise: new Promise(() => {}), destroy: async () => {} })
-    const { rerender } = render(<Reader slug="paper-a" />)
-    await waitFor(() => expect(gatedCalls).toBeGreaterThan(0))
+    getDocumentMock.mockReturnValueOnce({ promise: Promise.resolve(fakePdfDoc()), destroy: destroyB })
+    const { container, rerender } = render(<Reader slug="paper-a" />)
+    await waitFor(() => expect(getTextContent).toHaveBeenCalledTimes(1))
+    await act(async () => finishOutline())
+    await waitFor(() => expect(getTextContent).toHaveBeenCalledTimes(2))
     rerender(<Reader slug="paper-b" />)
-    // Give the teardown a chance to run; the gated load is still in flight.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    await waitFor(() => expect(container.querySelectorAll('[data-page-slot]')).toHaveLength(2))
+    expect(destroy).not.toHaveBeenCalled()
+    // The stalled request belongs only to A. B can release its own worker.
+    rerender(<Reader slug="paper-c" />)
+    await waitFor(() => expect(destroyB).toHaveBeenCalledTimes(1))
     expect(destroy).not.toHaveBeenCalled()
     await act(async () => release())
     await waitFor(() => expect(destroy).toHaveBeenCalledTimes(1))

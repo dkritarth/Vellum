@@ -499,7 +499,7 @@ export function Reader({
         })
       }
       // A loaded document may still be mid-way through its reference-index
-      // pass, a search, or a page's text-layer load. Let those settle (both stop at their next
+      // pass, a search, or a page's text-layer load. Let those settle (each stops at its next
       // cancellation check) so the worker is not terminated under an
       // in-flight getTextContent, which pdf.js reports as a console warning.
       // The wait is capped so a wedged worker is still released. A pending
@@ -508,6 +508,7 @@ export function Reader({
       searchWorkRef.current = null
       // Pages build their text layers with their own getTextContent calls (#269).
       const pageText = [...pageTextWorkRef.current]
+      pageTextWorkRef.current.clear()
       if (documentReady) {
         const settled = Promise.allSettled([work, search, ...pageText])
         const cap = new Promise((resolve) => setTimeout(resolve, WORKER_RELEASE_WAIT_MS))

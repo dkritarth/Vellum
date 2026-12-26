@@ -109,18 +109,26 @@ export async function extractPaper(mdPath: string, options: ExtractOptions = {})
   const client = options.client ?? new StdioAcpClient()
   // A backend whose session starts but whose turn yields no metadata (stream
   // failure, unparseable output) gets one retry on the next backend.
+  let partial: ExtractResult | undefined
   const run = await runWithFallback(
     client,
     backendOrder(options.backend),
     (session) => extractWith(session, mdPath),
-    (result) => Object.keys(result.metadata).length > 0,
+    (result) => {
+      const { metadata } = result
+      const usable = Boolean(metadata.title?.trim() || metadata.abstract?.trim() ||
+        metadata.venue?.trim() || metadata.year || metadata.authors?.some(author => author.trim()))
+      // A later failed attempt must not discard usable fields from a partial turn.
+      if (usable && result.degraded) partial ??= result
+      return usable && !result.degraded
+    },
     // Scope the agent to the paper directory (#236).
     { deadlineMs: options.deadlineMs, sessionOptions: { cwd: dirname(mdPath) } },
   )
   if (!run) return emptyResult()
   // Report the backend only when it produced metadata, so the summary step
   // starts on a backend known to work.
-  return run.accepted && !run.result.degraded ? { ...run.result, backend: run.backend } : run.result
+  return run.accepted ? { ...run.result, backend: run.backend } : partial ?? run.result
 }
 
 async function extractWith(session: AcpSession, mdPath: string): Promise<ExtractResult> {

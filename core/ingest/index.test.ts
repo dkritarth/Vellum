@@ -106,6 +106,16 @@ describe('ingest', () => {
       // since), with the remembered backend as the next try.
       await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client, backend: 'codex' })
       expect(tried).toEqual(['codex', 'claude', 'claude'])
+      // Remembered Claude must not displace Codex behind an explicit preference.
+      tried.length = 0
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, backend: 'antigravity', client: {
+        async newSession(backend) {
+          tried.push(backend)
+          if (backend === 'antigravity') throw new Error('unavailable')
+          return new FakeSession([textUpdate(AGENT_JSON), doneUpdate])
+        },
+      } })
+      expect(tried).toEqual(['antigravity', 'codex', 'codex'])
     } finally {
       db.close()
       resetIngestBackendMemory()

@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { AcpBackend, AcpClient, AcpSession } from './client'
-import { backendOrder, newSessionWithFallback, runWithFallback } from './fallback'
+import { backendOrder, runWithFallback } from './fallback'
 
 function clientWith(working: AcpBackend[]): AcpClient & { tried: AcpBackend[] } {
   const tried: AcpBackend[] = []
@@ -26,22 +26,38 @@ describe('backendOrder', () => {
   })
 })
 
-describe('newSessionWithFallback', () => {
+describe('session selection', () => {
   it('uses the first backend whose session starts', async () => {
     const client = clientWith(['codex'])
-    const result = await newSessionWithFallback(client, ['claude', 'codex', 'antigravity'])
+    const result = await runWithFallback(client, ['claude', 'codex', 'antigravity'], async () => true, Boolean)
     expect(result?.backend).toBe('codex')
     expect(client.tried).toEqual(['claude', 'codex'])
   })
 
   it('returns undefined when no backend starts', async () => {
     const client = clientWith([])
-    expect(await newSessionWithFallback(client, backendOrder())).toBeUndefined()
+    expect(await runWithFallback(client, backendOrder(), async () => true, Boolean)).toBeUndefined()
     expect(client.tried).toEqual(['codex', 'claude', 'antigravity'])
   })
 })
 
 describe('runWithFallback', () => {
+  it('ends a stalled turn at the shared deadline and disposes its session', async () => {
+    vi.useFakeTimers()
+    const dispose = vi.fn(async () => {})
+    const client: AcpClient = {
+      async newSession() { return { prompt: async function* () {}, dispose } },
+    }
+    try {
+      const run = runWithFallback(client, ['codex'], () => new Promise<string>(() => {}), Boolean, { deadlineMs: 100 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(dispose).toHaveBeenCalledOnce()
+      expect(await run).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retries on the next backend when a started session produces no usable result', async () => {
     const client = clientWith(['codex', 'claude', 'antigravity'])
     const seen: string[] = []

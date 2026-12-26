@@ -43,23 +43,6 @@ async function startWithin(
   return outcome
 }
 
-/** Start a session on the first backend that starts, or undefined. */
-export async function newSessionWithFallback(
-  client: AcpClient,
-  backends: readonly AcpBackend[],
-  deadlineMs = BACKGROUND_DEADLINE_MS,
-  sessionOptions?: AcpSessionOptions,
-): Promise<{ session: AcpSession; backend: AcpBackend } | undefined> {
-  const deadline = Date.now() + deadlineMs
-  for (const backend of backends) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) return undefined
-    const session = await startWithin(client, backend, remaining, sessionOptions)
-    if (session) return { session, backend }
-  }
-  return undefined
-}
-
 export interface FallbackRun<T> {
   result: T
   backend: AcpBackend
@@ -85,36 +68,32 @@ export async function runWithFallback<T>(
   const maxTurns = options.maxTurns ?? BACKGROUND_MAX_TURNS
   let last: FallbackRun<T> | undefined
   let turns = 0
-  for (const backend of backends) {
-    if (turns >= maxTurns) break
+  // After trying the candidates, give a lone working backend one retry.
+  const candidates = [...backends]
+  while (turns < maxTurns) {
+    const backend = candidates.shift() ?? (turns === 1 ? last?.backend : undefined)
+    if (!backend) break
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
     const session = await startWithin(client, backend, remaining, options.sessionOptions)
-    if (!session) continue
+    if (!session) {
+      if (!candidates.length && backend === last?.backend) break
+      continue
+    }
     turns += 1
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const result = await turn(session)
+      const budget = deadline - Date.now()
+      if (budget <= 0) break
+      const expired = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), budget) })
+      const completed = await Promise.race([turn(session).then(result => ({ result })), expired])
+      if (!completed) break
+      const { result } = completed
       last = { result, backend, accepted: accept(result) }
       if (last.accepted) return last
     } finally {
+      clearTimeout(timer)
       await session.dispose().catch(() => undefined)
-    }
-  }
-  // Only one backend took a turn (the others are missing or signed out) and
-  // its answer was not accepted. Agent output varies from turn to turn, so
-  // spend the remaining turn on that backend again rather than giving up:
-  // on a Codex-only install one unparseable answer otherwise left the paper
-  // with no metadata.
-  if (last && !last.accepted && turns === 1 && turns < maxTurns) {
-    const remaining = deadline - Date.now()
-    const session = remaining > 0 ? await startWithin(client, last.backend, remaining, options.sessionOptions) : undefined
-    if (session) {
-      try {
-        const result = await turn(session)
-        last = { result, backend: last.backend, accepted: accept(result) }
-      } finally {
-        await session.dispose().catch(() => undefined)
-      }
     }
   }
   return last

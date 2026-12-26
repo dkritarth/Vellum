@@ -148,12 +148,8 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     // Sequential writes settle before cleanup even if one fails.
     await writeFile(candidate.pdfPath, fetched.pdfBytes)
     await writeFile(candidate.mdPath, markdown)
-    // The user's chat backend goes first (#239). The backend that last
-    // produced metadata in this process comes next, so a broken preferred
-    // backend does not also make later imports re-probe every other adapter
-    // that is missing or signed out.
-    const chatPreference = options.backend === undefined ? [] : typeof options.backend === 'string' ? [options.backend] : options.backend
-    const preferred = backendOrder([...chatPreference, ...(lastWorkingBackend ? [lastWorkingBackend] : [])])
+    // A chat preference takes precedence over any earlier background import.
+    const preferred = backendOrder(options.backend ?? lastWorkingBackend)
     const extracted = await extractPaper(candidate.mdPath, { client: options.client, backend: preferred })
     if (extracted.backend) lastWorkingBackend = extracted.backend
     // Start the summary on whichever backend just worked for extraction.

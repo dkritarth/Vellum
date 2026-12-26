@@ -303,7 +303,7 @@ export async function fetchPdfFromUrl(
     if (mediaType === 'text/html' || mediaType === 'application/xhtml+xml') {
       await res.body?.cancel().catch(() => {})
       throw new Error(
-        `${label} resolved to a web page, not a PDF. Supply a direct PDF URL or download the PDF and import the local file.`,
+        `${label} did not return a PDF. It resolved to a web page. Supply a direct PDF URL or download the PDF and import the local file.`,
       )
     }
 

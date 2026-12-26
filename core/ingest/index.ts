@@ -25,6 +25,7 @@ import { join } from 'node:path'
 import type { Database } from 'better-sqlite3'
 
 import type { AcpBackend, AcpClient } from '../acp/client.js'
+import { backendOrder } from '../acp/fallback.js'
 import type { PaperRecord } from '../library/repo.js'
 import { getPaper, upsertPaper } from '../library/repo.js'
 import { classifyInput } from './classify.js'
@@ -75,7 +76,10 @@ export interface IngestOptions {
   /** Injectable ACP client for the extract step. Defaults to StdioAcpClient
    * (spawns a real adapter) inside extractPaper() — tests must pass a fake. */
   client?: AcpClient
-  backend?: AcpBackend
+  /** Preferred backend(s) for metadata extraction and summary. Others are
+   * tried after them, so a missing or signed-out adapter does not degrade
+   * every import (see core/acp/fallback.ts). */
+  backend?: AcpBackend | readonly AcpBackend[]
 }
 
 const DEFAULT_DATA_DIR = 'data'
@@ -129,7 +133,7 @@ function assertPdfBytes(input: ClassifiedInput, bytes: Uint8Array): void {
     throw new Error(`ingest: ${input.value} is not a PDF file`)
   }
   throw new Error(
-    `ingest: ${input.value} did not return a PDF (it looks like a web page or another file type). ` +
+    `The download did not return a PDF (it looks like a web page or another file type). ` +
     'Supply a direct PDF URL or download the PDF and import the local file.',
   )
 }
@@ -150,6 +154,13 @@ function sameBytes(path: string | undefined, bytes: Uint8Array): boolean {
   } catch {
     return false
   }
+}
+
+let lastWorkingBackend: AcpBackend | undefined
+
+/** Test seam: forget the backend remembered from earlier imports. */
+export function resetIngestBackendMemory(): void {
+  lastWorkingBackend = undefined
 }
 
 /**
@@ -177,8 +188,13 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     // Sequential writes settle before cleanup even if one fails.
     await writeFile(candidate.pdfPath, fetched.pdfBytes)
     await writeFile(candidate.mdPath, markdown)
-    const extracted = await extractPaper(candidate.mdPath, { client: options.client, backend: options.backend })
-    const summary = await summarizePaper(candidate.mdPath, { client: options.client, backend: options.backend })
+    // A chat preference takes precedence over any earlier background import.
+    const preferred = backendOrder(options.backend ?? lastWorkingBackend)
+    const extracted = await extractPaper(candidate.mdPath, { client: options.client, backend: preferred })
+    if (extracted.backend) lastWorkingBackend = extracted.backend
+    // Start the summary on whichever backend just worked for extraction.
+    const summaryBackends = extracted.backend ? backendOrder([extracted.backend, ...preferred]) : preferred
+    const summary = await summarizePaper(candidate.mdPath, { client: options.client, backend: summaryBackends })
 
     // Prefer the agent's paper.md-derived metadata (extract.ts); fall back to
     // the raw fetch-time metadata (arXiv/Crossref) for whatever the agent

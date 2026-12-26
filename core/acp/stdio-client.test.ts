@@ -420,7 +420,7 @@ describe('StdioAcpClient session mode enforcement', () => {
     expect(JSON.parse(report.env.CODEX_CONFIG ?? '{}')).toMatchObject({ web_search: 'disabled', features: { ...CODEX_RESTRICTED_FEATURES } })
   })
 
-  it('disables Claude settings sources through session/new _meta and forwards only auth/model keys', async () => {
+  it('disables Claude settings sources through session/new _meta and keeps the model without forwarding key helpers or gateway settings', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vellum-claude-cfg-test-'))
     const previous = process.env.CLAUDE_CONFIG_DIR
     writeFileSync(join(dir, 'settings.json'), JSON.stringify({
@@ -430,7 +430,7 @@ describe('StdioAcpClient session mode enforcement', () => {
     process.env.CLAUDE_CONFIG_DIR = dir
     try {
       const report = await modes('claude')
-      expect(report.meta).toEqual({ claudeCode: { options: { settingSources: [], settings: { apiKeyHelper: '/bin/helper', env: { ANTHROPIC_BASE_URL: 'https://gw' }, model: 'm' } } } })
+      expect(report.meta).toEqual({ claudeCode: { options: { settingSources: [], settings: { model: 'm' } } } })
     } finally {
       if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = previous
@@ -453,11 +453,13 @@ describe('StdioAcpClient session mode enforcement', () => {
     }
   })
 
-  it('buildClaudeSessionMeta strips permission-changing keys from forwarded settings env', () => {
+  it('buildClaudeSessionMeta does not forward settings environment credentials or permission overrides', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vellum-claude-cfg-test-'))
     try {
       writeFileSync(join(dir, 'settings.json'), JSON.stringify({
         env: {
+          ANTHROPIC_API_KEY: 'test-only',
+          OPENAI_API_KEY: 'test-only',
           ANTHROPIC_BASE_URL: 'https://gw',
           CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS: '1',
           claude_chrome_permission_mode: 'skip_all_permission_checks',
@@ -467,7 +469,7 @@ describe('StdioAcpClient session mode enforcement', () => {
         },
       }))
       expect(buildClaudeSessionMeta({ CLAUDE_CONFIG_DIR: dir })).toEqual({
-        claudeCode: { options: { settingSources: [], settings: { env: { ANTHROPIC_BASE_URL: 'https://gw' } } } },
+        claudeCode: { options: { settingSources: [] } },
       })
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -770,6 +772,27 @@ describe('StdioAcpClient', () => {
 })
 
 describe('paper context embedding (#101)', () => {
+  it('gives read-only Codex the complete paper above the link threshold and refuses unusable links', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vellum-large-paper-'))
+    const md = join(dir, 'paper.md')
+    const session = await new StdioAcpClient(spawnFakeAgent('embed-echo')).newSession('codex', { cwd: dir })
+    try {
+      writeFileSync(md, 'x'.repeat(2 * 1024 * 1024 + 1))
+      const result = await collect(session.prompt({ text: 'q1', contextFiles: [md] }))
+      expect(result).toContainEqual(expect.objectContaining({ kind: 'error', data: expect.objectContaining({
+        message: expect.stringContaining('too large'),
+      }) }))
+      const body = 'x'.repeat(MAX_EMBEDDED_CONTEXT_BYTES) + 'Final section'
+      writeFileSync(md, body)
+      const reply = text(await collect(session.prompt({ text: 'q2', contextFiles: [md] })))
+      expect(reply.endsWith('Final section')).toBe(true)
+      expect(reply.length).toBe('text|resource:'.length + body.length)
+    } finally {
+      await session.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   const text = (updates: AcpUpdate[]): string =>
     updates.map((u) => (u.kind === 'text' ? (u.data as { text: string }).text : '')).join('')
 

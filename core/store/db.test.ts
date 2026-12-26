@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openDb } from './db.js'
 
@@ -10,6 +11,7 @@ describe('openDb', () => {
   let tmpDir: string | undefined
 
   afterEach(() => {
+    vi.restoreAllMocks()
     if (tmpDir) {
       rmSync(tmpDir, { recursive: true, force: true })
       tmpDir = undefined
@@ -63,6 +65,57 @@ describe('openDb', () => {
       expect(version).toBe(9)
     } finally {
       db2.close()
+    }
+  })
+
+  it('retries WAL setup after another opener releases the write lock', () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-db-race-'))
+    const path = join(tmpDir, 'app.db')
+    const first = new Database(path)
+    try {
+      first.exec('BEGIN IMMEDIATE')
+      // Release the real SQLite lock only after the competing opener hits it.
+      const pragma = Database.prototype.pragma
+      let contended = false
+      vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (this: Database.Database, source, options) {
+        try {
+          return pragma.call(this, source, options)
+        } catch (error) {
+          if (source === 'journal_mode = WAL' && first.inTransaction) {
+            contended = true
+            first.exec('COMMIT')
+          }
+          throw error
+        }
+      })
+      const second = openDb({ path })
+      try {
+        expect(contended).toBe(true)
+        expect(second.pragma('journal_mode', { simple: true })).toBe('wal')
+        expect(second.pragma('user_version', { simple: true })).toBe(9)
+        expect(second.pragma('busy_timeout', { simple: true })).toBe(5000)
+      } finally {
+        second.close()
+      }
+    } finally {
+      first.close()
+    }
+  })
+
+  it('closes the failed connection and gives up when a write lock persists', () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-db-busy-'))
+    const path = join(tmpDir, 'app.db')
+    const first = new Database(path)
+    try {
+      first.exec('BEGIN IMMEDIATE')
+      const close = vi.spyOn(Database.prototype, 'close')
+      const start = performance.now()
+      expect(() => openDb({ path })).toThrow(expect.objectContaining({ code: 'SQLITE_BUSY' }))
+      expect(performance.now() - start).toBeLessThan(3000)
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(first.inTransaction).toBe(true)
+    } finally {
+      first.close()
     }
   })
 })

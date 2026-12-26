@@ -57,11 +57,33 @@ export function openDb(options: OpenDbOptions = {}): Database.Database {
   }
 
   const nativeBinding = options.nativeBinding ?? resolveNativeBinding()
-  const db = new Database(path, nativeBinding ? { nativeBinding } : undefined)
-  db.pragma('journal_mode = WAL')
-  db.pragma('foreign_keys = ON')
+  // Use one retry budget for WAL setup instead of stacking native timeouts.
+  const db = new Database(path, { timeout: 0, nativeBinding })
+  try {
+    enableWal(db)
+    db.pragma('busy_timeout = 5000') // Restore better-sqlite3's default for normal work.
+    db.pragma('foreign_keys = ON')
+    runMigrations(db)
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
 
-  runMigrations(db)
-
-  return db
+// Concurrent first opens can both hold a read lock while switching journal
+// modes. SQLite can return BUSY immediately, without invoking its busy handler.
+function enableWal(db: Database.Database): void {
+  const deadline = performance.now() + 1000
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  for (let delay = 10; ; delay = Math.min(delay * 2, 50)) {
+    try {
+      db.pragma('journal_mode = WAL')
+      return
+    } catch (error) {
+      const remaining = deadline - performance.now()
+      if (!(error instanceof Database.SqliteError) || error.code !== 'SQLITE_BUSY' || remaining <= 0) throw error
+      Atomics.wait(wait, 0, 0, Math.min(delay, remaining))
+    }
+  }
 }

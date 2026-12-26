@@ -76,13 +76,13 @@ describe('openDb', () => {
       first.exec('BEGIN IMMEDIATE')
       // Release the real SQLite lock only after the competing opener hits it.
       const pragma = Database.prototype.pragma
-      let contended = false
+      let failed: Database.Database | undefined
       vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (this: Database.Database, source, options) {
         try {
           return pragma.call(this, source, options)
         } catch (error) {
           if (source === 'journal_mode = WAL' && first.inTransaction) {
-            contended = true
+            failed = this
             first.exec('COMMIT')
           }
           throw error
@@ -90,7 +90,8 @@ describe('openDb', () => {
       })
       const second = openDb({ path })
       try {
-        expect(contended).toBe(true)
+        expect(failed).toBeDefined()
+        expect(failed?.open).toBe(false)
         expect(second.pragma('journal_mode', { simple: true })).toBe('wal')
         expect(second.pragma('user_version', { simple: true })).toBe(9)
         expect(second.pragma('busy_timeout', { simple: true })).toBe(5000)
@@ -112,7 +113,8 @@ describe('openDb', () => {
       const start = performance.now()
       expect(() => openDb({ path })).toThrow(expect.objectContaining({ code: 'SQLITE_BUSY' }))
       expect(performance.now() - start).toBeLessThan(3000)
-      expect(close).toHaveBeenCalledTimes(1)
+      expect(close).toHaveBeenCalled()
+      for (const connection of close.mock.contexts) expect(connection).toMatchObject({ open: false })
       expect(first.inTransaction).toBe(true)
     } finally {
       first.close()

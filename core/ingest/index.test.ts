@@ -81,6 +81,40 @@ describe('ingest', () => {
     }
   })
 
+  it.each([
+    ['text/plain', '<html><body>Publisher landing page</body></html>'],
+    ['application/octet-stream', '<!doctype html><title>Sign in</title>'],
+    ['', 'Not a PDF at all'],
+  ])('rejects a non-PDF download served as %s before converting it', async (type, body) => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-notpdf-'))
+    const db = openDb({ path: ':memory:' })
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      // Bytes, not a string: a string body would get text/plain automatically,
+      // and the no-content-type case would not be tested.
+      new Response(new TextEncoder().encode(body), { status: 200, headers: type ? { 'content-type': type } : {} })))
+    try {
+      await expect(ingest('https://93.184.216.34/not-a-pdf.pdf', { db, dataDir: tmpDir, client: new FakeClient([]) }))
+        .rejects.toThrow('did not return a PDF')
+      expect(listPapers(db)).toHaveLength(0)
+    } finally {
+      db.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects a local file that is not a PDF with a clear message', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-notpdf-'))
+    const fake = join(tmpDir, 'notes.pdf')
+    writeFileSync(fake, 'plain text renamed to .pdf')
+    const db = openDb({ path: ':memory:' })
+    try {
+      await expect(ingest(fake, { db, dataDir: tmpDir, client: new FakeClient([]) })).rejects.toThrow('is not a PDF file')
+      expect(listPapers(db)).toHaveLength(0)
+    } finally {
+      db.close()
+    }
+  })
+
   it('starts the summary on the extraction backend and remembers it for the next import', async () => {
     resetIngestBackendMemory()
     tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-backend-'))
@@ -819,7 +853,7 @@ describe('ingest', () => {
       }))
 
       await expect(ingest(doi, { db, dataDir: tmpDir, client }))
-        .rejects.toThrow(/DOI PDF resolved to a web page.*direct PDF URL/)
+        .rejects.toThrow(/DOI PDF did not return a PDF.*web page.*direct PDF URL/)
       expect(client.session).toBeUndefined()
       expect(listPapers(db)).toEqual(rows)
       expect(getNote(db, paper.slug)).toEqual(note)

@@ -109,12 +109,12 @@ describe('openDb', () => {
     const first = new Database(path)
     try {
       first.exec('BEGIN IMMEDIATE')
-      const close = vi.spyOn(Database.prototype, 'close')
+      const attempts = vi.spyOn(Database.prototype, 'pragma')
       const start = performance.now()
       expect(() => openDb({ path })).toThrow(expect.objectContaining({ code: 'SQLITE_BUSY' }))
       expect(performance.now() - start).toBeLessThan(3000)
-      expect(close).toHaveBeenCalled()
-      for (const connection of close.mock.contexts) expect(connection).toMatchObject({ open: false })
+      expect(attempts.mock.calls.length).toBeGreaterThan(1)
+      for (const connection of attempts.mock.contexts) expect(connection).toMatchObject({ open: false })
       expect(first.inTransaction).toBe(true)
     } finally {
       first.close()

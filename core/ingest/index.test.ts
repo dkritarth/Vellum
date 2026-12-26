@@ -163,6 +163,40 @@ describe('ingest', () => {
     }
   })
 
+  it('keeps stored fields when a refreshed title arrives with blank metadata', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-blanks-'))
+    const db = openDb({ path: ':memory:' })
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const partial = JSON.stringify({ sections: [], metadata: { title: 'Updated', authors: [' '], venue: '', abstract: ' ' } })
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(partial), doneUpdate]) })
+      expect(getPaper(db, first.slug)).toMatchObject({
+        title: 'Updated', authors: ['Agent Author'], venue: 'Agent Venue', abstract: 'Agent-written abstract.',
+      })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('aborts a refresh when the stored PDF cannot be read', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-unreadable-'))
+    const db = openDb({ path: ':memory:' })
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const read = fs.readFileSync
+      vi.spyOn(fs, 'readFileSync').mockImplementation((path, options) => {
+        if (path === first.paths.pdfPath) throw Object.assign(new Error('read failed'), { code: 'EIO' })
+        return read(path, options)
+      })
+      const before = getPaper(db, first.slug)
+      await expect(ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient() })).rejects.toMatchObject({ code: 'EIO' })
+      expect(getPaper(db, first.slug)).toEqual(before)
+    } finally {
+      vi.restoreAllMocks()
+      db.close()
+    }
+  })
+
   it('updates metadata when a re-ingest extracts new values, keeping the added date', async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-refresh-'))
     const db = openDb({ path: ':memory:' })

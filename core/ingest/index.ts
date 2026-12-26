@@ -19,7 +19,7 @@
 // Re-ingest updates files and metadata through the same paper slug.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import fs from 'node:fs'
 import { join } from 'node:path'
 
 import type { Database } from 'better-sqlite3'
@@ -166,8 +166,9 @@ function mergeOrcids(metadata: IngestMetadata, stored: PaperRecord): (string | n
 function sameBytes(path: string | undefined, bytes: Uint8Array): boolean {
   if (!path) return false
   try {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).equals(readFileSync(path))
-  } catch {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).equals(fs.readFileSync(path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return false
   }
 }
@@ -215,7 +216,8 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     // Prefer the agent's paper.md-derived metadata (extract.ts); fall back to
     // the raw fetch-time metadata (arXiv/Crossref) for whatever the agent
     // didn't find.
-    const finalAuthors = extracted.metadata.authors ?? fetched.metadata?.authors ?? []
+    const extractedAuthors = extracted.metadata.authors?.filter(name => name.trim())
+    const finalAuthors = extractedAuthors?.length ? extractedAuthors : fetched.metadata?.authors ?? []
 
     // ORCIDs are a fetch-only signal (Crossref), positionally aligned to
     // fetched.metadata.authors — NOT to whatever the agent-extracted authors
@@ -247,8 +249,8 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
       title,
       authors: finalAuthors,
       year: extracted.metadata.year ?? fetched.metadata?.year,
-      venue: extracted.metadata.venue ?? fetched.metadata?.venue,
-      abstract: extracted.metadata.abstract ?? fetched.metadata?.abstract,
+      venue: nonBlank(extracted.metadata.venue) ?? nonBlank(fetched.metadata?.venue),
+      abstract: nonBlank(extracted.metadata.abstract) ?? nonBlank(fetched.metadata?.abstract),
       authorOrcids,
     }
 

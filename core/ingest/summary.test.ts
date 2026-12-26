@@ -98,3 +98,15 @@ it('falls back to another backend when the preferred one cannot start', async ()
   await expect(summarizePaper('/papers/p1/paper.md', { client, backend: 'claude' })).resolves.toBe('Grounded paper summary.')
   expect(tried).toEqual(['claude', 'codex'])
 })
+
+it('stores only the requested summary when progress text precedes it', async () => {
+  const client: AcpClient = { async newSession() { return {
+    async *prompt() {
+      yield { kind: 'text', data: { type: 'text', text: 'Checking /tmp/paper.md. <summary>Paper ' } }
+      yield { kind: 'text', data: { type: 'text', text: 'summary.</summary>' } }
+      yield { kind: 'done', data: {} }
+    },
+    async dispose() {},
+  } } }
+  await expect(summarizePaper('/papers/p1/paper.md', { client })).resolves.toBe('Paper summary.')
+})

@@ -125,6 +125,8 @@ describe('extractPaper', () => {
     const req = client.session?.requests[0]
     expect(req?.contextFiles).toEqual(['/data/papers/x/paper.md'])
     expect(req?.text).toContain('JSON')
+    expect(req?.text).toContain('attached paper')
+    expect(req?.text).not.toContain('using your file tools')
   })
 
   it('reassembles JSON streamed across multiple text chunks', async () => {

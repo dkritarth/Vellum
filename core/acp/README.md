@@ -85,7 +85,7 @@ permission prompt UI yet. `requestPermission` therefore decides from
 | `toolCall.kind` | Outcome |
 | --- | --- |
 | `think` | Allow: selects `allow_once`, else `allow_always`; cancels if neither is offered |
-| `read`, `search` | Allow (selecting only `allow_once`; cancel when it is not offered, never `allow_always`) only when every path named in `toolCall.locations[].path` and path-like `rawInput` fields (`path`, `file_path`, `paths`, `uri`, escaping globs, …) resolves inside the session cwd after `..` and symlinks (including dangling ones) are resolved, and no other `rawInput` string (keys the policy does not vet, any depth, split on whitespace, commas, semicolons, quotes, brackets, `=`, `|`, `&` and `:`) is an absolute path outside cwd, a home path (`~`, `~/x`, `~user/x`), any `file:` URI, a URL, or a `..` path. The scan fails closed (`scan truncated`) beyond depth 8 or 500 strings. Regex text in Claude's Grep `pattern` is not scanned (a regex cannot name a path); Grep's `glob` filter and Glob's `pattern` are checked as globs. A glob that can expand to `..` (a `..` after the first wildcard, a bracket/brace group containing a dot, or a leading-dot wildcard component such as `.*/x` or `.?/x`) is rejected. A `read` that names no path is rejected. A `search` with no path is treated as rooted at cwd (Grep/Glob default) when it has a string `pattern` and nothing remote-looking (`query`, `url`, `webSearch`); otherwise it is rejected. Env vars matching `PERMISSION|BYPASS|DANGEROUS|SKIP_PERM` or `IS_SANDBOX` are removed from the adapter env and from forwarded Claude settings `env`. |
+| `read`, `search` | Allow (selecting only `allow_once`; cancel when it is not offered, never `allow_always`) only when every path named in `toolCall.locations[].path` and path-like `rawInput` fields (`path`, `file_path`, `paths`, `uri`, escaping globs, …) resolves inside the session cwd after `..` and symlinks (including dangling ones) are resolved, and no other `rawInput` string (keys the policy does not vet, any depth, split on whitespace, commas, semicolons, quotes, brackets, `=`, `|`, `&` and `:`) is an absolute path outside cwd, a home path (`~`, `~/x`, `~user/x`), any `file:` URI, a URL, or a `..` path. The scan fails closed (`scan truncated`) beyond depth 8 or 500 strings. Regex text in Claude's Grep `pattern` is not scanned (a regex cannot name a path); Grep's `glob` filter and Glob's `pattern` are checked as globs. A glob that can expand to `..` (a `..` after the first wildcard, a bracket/brace group containing a dot, or a leading-dot wildcard component such as `.*/x` or `.?/x`) is rejected. A `read` that names no path is rejected. A `search` with no path is treated as rooted at cwd (Grep/Glob default) when it has a string `pattern` and nothing remote-looking (`query`, `url`, `webSearch`); otherwise it is rejected. Env vars matching `PERMISSION|BYPASS|DANGEROUS|SKIP_PERM` or `IS_SANDBOX` are removed from the adapter env and Claude settings `env` is never forwarded. |
 | `edit`, `delete`, `move`, `execute`, `switch_mode`, `other`, `fetch`, absent, `null` or unknown | Reject: selects `reject_once`, else `reject_always`; cancels if neither is offered |
 
 `fetch` is denied on purpose. It reaches the network, so injected paper text
@@ -136,9 +136,10 @@ request to read an absolute path was answered "no file or shell reader exposed".
 
 Consequences and residual risk:
 
-- Codex grounding relies on the paper text Vellum embeds in the prompt
-  (`MAX_EMBEDDED_CONTEXT_BYTES`, 512 KiB). A larger `paper.md` is only linked
-  and Codex can no longer open it.
+- Codex receives the complete paper text on the first turn up to 2 MiB.
+  Vellum reports a size error above that limit instead of sending a link
+  the read-only session cannot open. The model's context window may be smaller.
+  Other adapters retain the 512 KiB threshold for switching to file links.
 - `view_image` is disabled (`features.view_image = false`). Live probe: with it on, Codex
   read a canary PNG outside cwd with 0 permission requests; with it off the model
   has no such tool. `apply_patch` still
@@ -156,14 +157,9 @@ matches their allow rules (`Read(//**)`, `Bash(*)`) before `canUseTool`, so such
 rule skipped `session/request_permission` entirely (live probe: Read and Bash
 read a canary outside cwd, 0 permission lines). `session/new` now carries
 `_meta.claudeCode.options.settingSources = []`, which claude-agent-acp spreads over
-its default. Because sign-in on some hosts lives in the user's settings
-(`apiKeyHelper`, gateway `env`) and `settingSources: []` alone made the session
-fail with "OAuth session expired", `buildClaudeSessionMeta` re-supplies only
-`apiKeyHelper`, `env`, `model`, `awsAuthRefresh`, `awsCredentialExport`,
-`forceLoginMethod` and `forceLoginOrgUUID` from `$CLAUDE_CONFIG_DIR/settings.json`
-(or `~/.claude/settings.json`) as programmatic settings. Permission rules, hooks,
-plugins and MCP servers from user settings are no longer loaded. Managed (enterprise)
-policy still applies.
+its default. Vellum forwards only the model name from the user's settings.
+Sign in with the Claude CLI. Environments that rely on API key helpers or
+gateway credentials in settings are unsupported. Managed policy still applies.
 
 ### Session working directory
 

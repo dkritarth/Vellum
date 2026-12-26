@@ -23,7 +23,7 @@ try {
   await window.getByRole('dialog').waitFor({ state: 'detached', timeout: 400_000 })
   await window.getByRole('tab', { name: 'Ask', exact: true }).click()
   const model = window.getByRole('combobox', { name: 'Model backend' })
-  await window.waitForFunction(() => document.querySelector('select[aria-label="Model backend"]')?.value)
+  await window.waitForFunction(() => document.querySelector('select[aria-label="Model backend"]:enabled')?.value)
   const selected = await model.inputValue()
   console.log('default model backend:', selected)
   assert.equal(selected, 'codex')

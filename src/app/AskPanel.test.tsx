@@ -262,7 +262,7 @@ describe('AskPanel', () => {
     await waitFor(() => expect(screen.getByLabelText(/ask a question/i)).not.toBeDisabled())
   })
 
-  it('starts a fresh session on "New chat" and clears the thread', async () => {
+  it('lets the last used backend determine the fresh session on "New chat" and clears the thread', async () => {
     const user = userEvent.setup()
     askOpen.mockResolvedValue({
       session: { id: 1, paperSlug: 'p1', backend: 'claude', title: null, createdAt: 't' },
@@ -274,7 +274,7 @@ describe('AskPanel', () => {
 
     await user.click(screen.getByRole('button', { name: /new chat/i }))
 
-    await waitFor(() => expect(askNewChat).toHaveBeenCalledWith({ slug: 'p1', backend: 'claude' }))
+    await waitFor(() => expect(askNewChat).toHaveBeenCalledWith({ slug: 'p1' }))
     expect(screen.queryByText('old question')).not.toBeInTheDocument()
     expect(screen.getByText(/ask a question about this paper/i)).toBeInTheDocument()
   })

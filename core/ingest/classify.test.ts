@@ -269,6 +269,13 @@ describe('classifyInput', () => {
     expect(classifyInput('https://arxiv.org/pdf/1706.03762V7.pdf')).toEqual(expected)
   })
 
+  it.each(['arxiv.org', 'doi.org'])('keeps generic PDF versions distinct on %s', (host) => {
+    const url = 'https://' + host + '/files/paper.pdf?version='
+    const first = classifyInput(url + '1')
+    expect(first.value).toBe(url + '1')
+    expect(first.slug).not.toBe(classifyInput(url + '2').slug)
+  })
+
   it('ignores empty URL delimiters without changing generic PDF queries', () => {
     expect(classifyInput('https://arxiv.org/abs/1706.03762?#')).toEqual(classifyInput('1706.03762'))
     expect(classifyInput('https://doi.org/10.1000/foo?')).toEqual(classifyInput('10.1000/foo'))

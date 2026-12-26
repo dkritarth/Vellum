@@ -40,22 +40,6 @@ const DOI_URL_RE = /^https?:\/\/(dx\.)?doi\.org\/(10\.\d{4,9}\/\S+)$/i
 // arXiv registers DOIs with DataCite (printed on arXiv PDFs since 2022);
 // Crossref has no record of them, so they route to the arXiv path.
 const ARXIV_DOI_RE = /^10\.48550\/arxiv\.(.+)$/i
-const IDENTITY_HOST_RE = /^(?:www\.)?arxiv\.org$|^(?:dx\.)?doi\.org$/i
-
-/** Query strings and fragments never identify an arXiv paper or a DOI
- * (`?context=cs.LG`, `#abstract`, `?utm_source=…`); drop them for those
- * hosts. Generic PDF URLs keep their query (it can select the file). */
-function withoutQueryOnIdentityHosts(input: string): string {
-  if (!/^https?:\/\//i.test(input)) return input
-  let url: URL
-  try {
-    url = new URL(input)
-  } catch {
-    return input
-  }
-  if (!IDENTITY_HOST_RE.test(url.hostname) || !/[?#]/.test(input)) return input
-  return `${url.protocol}//${url.host}${url.pathname}`
-}
 
 /**
  * Filesystem-safe slug: lowercase, [a-z0-9._-] only, no path separators.
@@ -90,9 +74,11 @@ export function classifyInput(raw: string): ClassifiedInput {
       throw new Error(`classifyInput: malformed file URL: ${trimmed}`)
     }
   }
-  trimmed = withoutQueryOnIdentityHosts(trimmed)
+  // Ignore tracking parameters only when matching an identifier. For a
+  // generic PDF, the original query can select a different document.
+  const link = /^https?:\/\//i.test(trimmed) ? trimmed.replace(/[?#].*$/, '') : trimmed
 
-  const arxivUrlMatch = trimmed.match(ARXIV_URL_RE)
+  const arxivUrlMatch = link.match(ARXIV_URL_RE)
   if (arxivUrlMatch?.groups) {
     const id = arxivUrlMatch.groups.id + (arxivUrlMatch.groups.version ?? '').toLowerCase()
     return { kind: 'arxiv', slug: `arxiv-${id}`, value: id }
@@ -102,7 +88,7 @@ export function classifyInput(raw: string): ClassifiedInput {
     return { kind: 'arxiv', slug: `arxiv-${id}`, value: id }
   }
 
-  const legacyId = trimmed.match(LEGACY_ARXIV_URL_RE)?.[1] ?? trimmed
+  const legacyId = link.match(LEGACY_ARXIV_URL_RE)?.[1] ?? trimmed
   const legacyMatch = legacyId.match(LEGACY_ARXIV_RE)
   if (legacyMatch?.groups) {
     const { archive, number, version = '' } = legacyMatch.groups
@@ -110,7 +96,7 @@ export function classifyInput(raw: string): ClassifiedInput {
     return { kind: 'arxiv', slug: `arxiv-${id.replace('/', '-')}`, value: id }
   }
 
-  const doiUrlMatch = trimmed.match(DOI_URL_RE)
+  const doiUrlMatch = link.match(DOI_URL_RE)
   let doiName = trimmed
   if (doiUrlMatch) {
     try {

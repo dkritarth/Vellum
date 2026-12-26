@@ -412,14 +412,14 @@ function requireBackend(value: unknown, channel: string): AcpBackend {
   throw new Error(`${channel}: backend must be one of ${ACP_BACKENDS.map((b) => `'${b}'`).join(', ')}`)
 }
 
-function parseAskNewChatParams(value: unknown): { slug: string; backend: AcpBackend } {
+function parseAskNewChatParams(value: unknown): { slug: string; backend?: AcpBackend } {
   if (typeof value !== 'object' || value === null) {
     throw new Error('vellum:ask-new-chat: params must be an object')
   }
   const candidate = value as Record<string, unknown>
   return {
     slug: requireSlug(candidate['slug'], 'vellum:ask-new-chat'),
-    backend: requireBackend(candidate['backend'], 'vellum:ask-new-chat'),
+    backend: candidate['backend'] === undefined ? undefined : requireBackend(candidate['backend'], 'vellum:ask-new-chat'),
   }
 }
 

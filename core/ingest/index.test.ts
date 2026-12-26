@@ -163,6 +163,32 @@ describe('ingest', () => {
     }
   })
 
+  it.each(['stored', 'refreshed'] as const)('does not assign an ORCID to a duplicate name in the %s author list', async (duplicate) => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-duplicate-author-'))
+    const db = openDb({ path: ':memory:' })
+    const name = 'Agent Author'
+    const id = '0000-0002-1825-0097'
+    const single = [name]
+    const pair = [name, name]
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      upsertPaper(db, {
+        ...getPaper(db, first.slug)!,
+        authors: duplicate === 'stored' ? pair : single,
+        authorOrcids: duplicate === 'stored' ? [null, id] : [id],
+      })
+      const authors = duplicate === 'refreshed' ? pair : single
+      const reply = JSON.stringify({ sections: [], metadata: { authors } })
+      const client = new FakeClient([textUpdate(reply), doneUpdate])
+      const result = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      expect(result.metadata.authors).toEqual(authors)
+      expect(result.metadata.authorOrcids).toBeUndefined()
+      expect(getPaper(db, first.slug)?.authorOrcids).toBeUndefined()
+    } finally {
+      db.close()
+    }
+  })
+
   it('keeps stored fields when a refreshed title arrives with blank metadata', async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-blanks-'))
     const db = openDb({ path: ':memory:' })

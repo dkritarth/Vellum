@@ -1,4 +1,4 @@
-// Issue #92 only. Run after npm run build and Electron native-dependency setup:
+// Issues #92 and #267. Run after npm run build and Electron native-dependency setup:
 // xvfb-run -a node test/notes-async-live.mjs /path/attention.pdf /path/bert.pdf
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -184,6 +184,19 @@ try {
   await noteIs('A outgoing flush failure')
   await window.getByRole('alert').filter({ hasText: 'Could not save this note' }).waitFor()
   await record('Outgoing flush failure cannot dirty B or clear its Saved status; A gets its unsaved text back')
+
+  await arm('vellum:notes-save', a.slug, 'reject')
+  await editor.fill('A draft before leaving Notes')
+  await window.getByRole('tab', { name: 'Ask', exact: true }).click()
+  await pending()
+  await window.getByRole('tab', { name: 'Notes', exact: true }).click()
+  await noteIs((await read(a.slug)).body)
+  await release()
+  await noteIs('A draft before leaving Notes')
+  await window.getByRole('button', { name: 'Retry save' }).click()
+  await saved()
+  assert.equal((await read(a.slug)).body, 'A draft before leaving Notes')
+  await record('A delayed tab-exit failure restores the draft on return and Retry saves it')
 
   await editor.fill('A final persisted note')
   await saved()

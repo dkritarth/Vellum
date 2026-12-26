@@ -30,6 +30,8 @@ const SAVE_DEBOUNCE_MS = 500
 // failed. Module scope so it survives the panel unmounting (leaving the
 // Notes tab) as well as a paper switch.
 const unsavedNotes = new Map<string, { body: string; write: number }>()
+// A tab can reopen in a new component before the old save settles.
+const openEditors = new Map<string, (draft: string) => void>()
 // Latest write (save or clear) started per paper. A failed leave-time save
 // is kept only while no newer write has started for that paper, and any
 // write that succeeds drops what was kept from older ones, so stale text
@@ -83,14 +85,6 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
   const slugRef = useRef<string | undefined>(slug)
   bodyRef.current = body
   slugRef.current = slug
-  // The paper whose note this mounted editor has loaded, if any.
-  const loadedSlugRef = useRef<string | undefined>(undefined)
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-
   // Fires a pending debounced save immediately for `outgoingSlug` instead of
   // letting the timer be silently cleared. No-ops if there's no dirty edit
   // (nothing pending) or no paper to save against.
@@ -101,34 +95,14 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
     }
     if (!outgoingSlug || !dirtyRef.current) return
     const pendingBody = bodyRef.current
-    const generation = paperGeneration.current
-    const revision = editRevision.current
     dirtyRef.current = false
     const write = startNoteWrite(outgoingSlug)
     window.vellum.notesSave({ slug: outgoingSlug, body: pendingBody })
       .then(() => noteWriteSucceeded(outgoingSlug, write))
       .catch(() => {
-        if (generation === paperGeneration.current && revision === editRevision.current) {
-          dirtyRef.current = true
-          setStatus('idle')
-          return
-        }
-        // The flush runs from effect cleanups, which retire this generation
-        // right after, so the editor that issued it is normally gone. A newer
-        // save or clear for this paper supersedes it.
         if (latestNoteWrite.get(outgoingSlug) !== write) return
-        if (mountedRef.current && slugRef.current === outgoingSlug && loadedSlugRef.current === outgoingSlug && !dirtyRef.current) {
-          // The user is already back on this note and has not edited it:
-          // show the unsaved text and the error now.
-          setBody(pendingBody)
-          bodyRef.current = pendingBody
-          dirtyRef.current = true
-          setStatus('idle')
-          setMutationError('save')
-          return
-        }
-        // Keep the text for the next time this paper's note opens.
         unsavedNotes.set(outgoingSlug, { body: pendingBody, write })
+        openEditors.get(outgoingSlug)?.(pendingBody)
       })
   }, [])
 
@@ -141,7 +115,6 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
     setStatus('idle')
     setMutationError(null)
     setLoad({ slug, status: 'loading' })
-    loadedSlugRef.current = undefined
     dirtyRef.current = false
 
     if (!slug) {
@@ -156,17 +129,22 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
       .notesGet(slug)
       .then((note) => {
         if (cancelled) return
-        loadedSlugRef.current = slug
+        const restoreDraft = (draft: string) => {
+          if (dirtyRef.current) return
+          setBody(draft)
+          bodyRef.current = draft
+          dirtyRef.current = true
+          setStatus('idle')
+          setMutationError('save')
+        }
+        openEditors.set(slug, restoreDraft)
         const unsaved = unsavedNotes.get(slug)?.body
         if (unsaved !== undefined) {
           // A leave-time save of this note failed: show that text, not the
           // stored note, and offer Retry save.
-          unsavedNotes.delete(slug)
-          setBody(unsaved)
-          bodyRef.current = unsaved
+          // Keep the draft until a write succeeds, even if Retry outlives this panel.
+          restoreDraft(unsaved)
           setLoad({ slug, status: 'ready' })
-          dirtyRef.current = true
-          setMutationError('save')
           return
         }
         setBody(note?.body ?? '')
@@ -182,6 +160,7 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
 
     return () => {
       cancelled = true
+      openEditors.delete(slug)
       flushPendingSave(slug)
       paperGeneration.current += 1
     }
@@ -294,6 +273,7 @@ export function NotesPanel({ slug }: NotesPanelProps): JSX.Element {
         onChange={(event) => {
           if (!canEdit) return
           const next = event.target.value
+          unsavedNotes.delete(slug)
           setBody(next)
           bodyRef.current = next
           editRevision.current += 1

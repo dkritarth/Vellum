@@ -167,7 +167,6 @@ export class ChatManager {
    * Never touches the ACP layer — cheap, safe to call on every tab focus.
    */
   openChat(params: OpenChatParams): AskOpenResult {
-    const backend = params.backend ?? getPreferredChatBackend(params.db) ?? DEFAULT_BACKEND
     let existing: ChatSession | undefined
     if (params.chatSessionId) {
       const candidate = getChatSession(params.db, params.chatSessionId)
@@ -178,7 +177,7 @@ export class ChatManager {
     if (!existing) {
       existing = getLatestChatSession(params.db, params.paperSlug)
     }
-    const session = existing ?? createChatSession(params.db, { paperSlug: params.paperSlug, backend })
+    const session = existing ?? createConversation(params)
     const messages = getChatMessages(params.db, session.id)
     const activeTurn = this.activeTurns.get(params.paperSlug)
     return { session, messages, activeTurn: activeTurn ? { ...activeTurn } : null }
@@ -190,12 +189,11 @@ export class ChatManager {
    * inserts a new chat_sessions row. Rejects while this paper has an active turn.
    */
   async newChat(params: OpenChatParams): Promise<ChatSession> {
-    const backend = params.backend ?? getPreferredChatBackend(params.db) ?? DEFAULT_BACKEND
     this.requireIdle(params.paperSlug)
     this.resettingPapers.add(params.paperSlug)
     try {
       await this.disposePaperSessions(params.paperSlug)
-      return createChatSession(params.db, { paperSlug: params.paperSlug, backend })
+      return createConversation(params)
     } finally {
       this.resettingPapers.delete(params.paperSlug)
     }
@@ -398,4 +396,11 @@ export class ChatManager {
     if (sessions?.size === 0) this.acpSessions.delete(backend)
     await entry.session.dispose().catch(() => undefined)
   }
+}
+
+function createConversation({ db, paperSlug, backend }: OpenChatParams): ChatSession {
+  return createChatSession(db, {
+    paperSlug,
+    backend: backend ?? getPreferredChatBackend(db) ?? DEFAULT_BACKEND,
+  })
 }

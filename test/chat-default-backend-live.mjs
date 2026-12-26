@@ -39,6 +39,9 @@ try {
   console.log('answer:', answer.slice(0, 160))
   assert.match(answer, /Transformer/i)
   await window.screenshot({ path: path.join(evidence, 'default-codex-answer.png') })
+  await button('New chat').click()
+  await window.locator('[class*=assistantMessage]').waitFor({ state: 'detached' })
+  assert.equal(await model.inputValue(), 'codex')
   assertNoConsoleErrors(consoleLines)
   console.log('PASS: first conversation defaulted to Codex and answered; console clean')
 } catch (error) {

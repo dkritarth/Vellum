@@ -253,7 +253,7 @@ export function AskPanel({
     }
   }, [injectedPrompt, sessionId, sendTurn, slug, onInjectedPromptHandled])
 
-  const startNewChat = useCallback((nextBackend: ChatBackend = backend) => {
+  const startNewChat = useCallback((nextBackend?: ChatBackend) => {
     const generation = ++contextGeneration.current
     setError(null)
     setSending(false)
@@ -261,7 +261,7 @@ export function AskPanel({
     activeRequestId.current = null
 
     window.vellum
-      .askNewChat({ slug, backend: nextBackend })
+      .askNewChat(nextBackend ? { slug, backend: nextBackend } : { slug })
       .then((result) => {
         if (generation !== contextGeneration.current) return
         setSessionId(result.session.id)
@@ -277,7 +277,7 @@ export function AskPanel({
       .finally(() => {
         if (generation === contextGeneration.current) setSwitchingSession(false)
       })
-  }, [backend, slug])
+  }, [slug])
 
   const selectBackend = useCallback(
     (nextBackend: ChatBackend) => {

@@ -144,6 +144,25 @@ describe('ingest', () => {
     }
   })
 
+  it('preserves ORCIDs for uniquely matched authors when a refresh omits identifiers', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-orcids-'))
+    const db = openDb({ path: ':memory:' })
+    const client = new FakeClient([textUpdate(AGENT_JSON), doneUpdate])
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      const id = '0000-0002-1825-0097'
+      upsertPaper(db, { ...getPaper(db, first.slug)!, authorOrcids: [id] })
+      const second = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      expect(second.metadata.authorOrcids).toEqual([id])
+      expect(getPaper(db, first.slug)?.authorOrcids).toEqual([id])
+      const changed = AGENT_JSON.replace('"Agent Author"', '"New Author", "Agent Author"')
+      const third = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(changed), doneUpdate]) })
+      expect(third.metadata.authorOrcids).toEqual([null, id])
+    } finally {
+      db.close()
+    }
+  })
+
   it('updates metadata when a re-ingest extracts new values, keeping the added date', async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-refresh-'))
     const db = openDb({ path: ':memory:' })

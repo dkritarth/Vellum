@@ -147,6 +147,22 @@ function keepStoredSections(extracted: { sections: unknown[]; degraded: boolean 
   return extracted.degraded && extracted.sections.length < stored.length
 }
 
+/** Retain missing identifiers only when the same name is unique on both lists. */
+function mergeOrcids(metadata: IngestMetadata, stored: PaperRecord): (string | null)[] | undefined {
+  if (!stored.authorOrcids) return metadata.authorOrcids
+  const ids = new Map<string, string | null>()
+  stored.authors.forEach((name, index) => {
+    ids.set(name, ids.has(name) ? null : stored.authorOrcids?.[index] ?? null)
+  })
+  const seen = new Set<string>()
+  for (const name of metadata.authors) {
+    if (seen.has(name)) ids.delete(name)
+    seen.add(name)
+  }
+  const merged = metadata.authors.map((name, index) => metadata.authorOrcids?.[index] ?? ids.get(name) ?? null)
+  return merged.some(Boolean) ? merged : metadata.authorOrcids
+}
+
 function sameBytes(path: string | undefined, bytes: Uint8Array): boolean {
   if (!path) return false
   try {
@@ -223,8 +239,7 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
     // title is never empty and never a raw filesystem path.
     const sourcedTitle = nonBlank(extracted.metadata.title) ?? nonBlank(fetched.metadata?.title)
     const title =
-      nonBlank(extracted.metadata.title) ??
-      nonBlank(fetched.metadata?.title) ??
+      sourcedTitle ??
       (await guessPdfTitle(fetched.pdfBytes.slice())) ??
       fallbackTitle(classified)
 
@@ -250,15 +265,18 @@ export async function ingest(raw: string, options: IngestOptions): Promise<Inges
       // Stored metadata describes the stored PDF. When the bytes changed it
       // may describe a different document, so only the added date carries.
       const existing = stored && sameBytes(stored.pdfPath, fetched.pdfBytes) ? stored : undefined
-      const keepAuthors = metadata.authors.length === 0 && (existing?.authors.length ?? 0) > 0
-      Object.assign(metadata, {
-        title: sourcedTitle === undefined && existing ? existing.title : metadata.title,
-        authors: keepAuthors ? existing!.authors : metadata.authors,
-        authorOrcids: keepAuthors ? existing!.authorOrcids : metadata.authorOrcids,
-        year: metadata.year ?? existing?.year,
-        venue: metadata.venue ?? existing?.venue,
-        abstract: metadata.abstract ?? existing?.abstract,
-      })
+      if (existing) {
+        if (!sourcedTitle) metadata.title = existing.title
+        if (metadata.authors.length === 0) {
+          metadata.authors = existing.authors
+          metadata.authorOrcids = existing.authorOrcids
+        } else {
+          metadata.authorOrcids = mergeOrcids(metadata, existing)
+        }
+        metadata.year ??= existing.year
+        metadata.venue ??= existing.venue
+        metadata.abstract ??= existing.abstract
+      }
       const record: PaperRecord = {
         slug,
         title: metadata.title,

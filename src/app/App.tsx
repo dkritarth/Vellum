@@ -15,6 +15,7 @@ import { RightPanel, type RightPanelTab } from './RightPanel'
 import type { InjectedPrompt } from './AskPanel'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import { ResizeHandle } from './ResizeHandle'
+import { useDarkPages } from './darkPages'
 import { usePanelLayout, type PanelSide } from './panelLayout'
 import styles from './App.module.css'
 
@@ -71,6 +72,10 @@ export function App(): JSX.Element {
   // Bumped when a paper is dropped on a sidebar collection so the Library
   // re-reads tags and the filtered list.
   const [libraryRefreshNonce, setLibraryRefreshNonce] = useState(0)
+  const [darkPages, toggleDarkPages] = useDarkPages()
+  // Split View: the open paper shown in the second pane.
+  const [splitId, setSplitId] = useState<string | null>(null)
+  const splitTab = tabs.find((tab) => tab.id === splitId)
   const panels = usePanelLayout()
   const { toggle: togglePanel, setCollapsed: setPanelCollapsed } = panels
 
@@ -141,11 +146,16 @@ export function App(): JSX.Element {
     navigateView('library')
   }
 
-  function handleAddToChat(quote: string, page: number): void {
+  /** Chat belongs to the paper in the first pane; name the other one. */
+  function pageReference(page: number, paper?: PaperTab): string {
+    return paper && paper.id !== activeTabId ? `p. ${page} of "${paper.title}"` : `p. ${page}`
+  }
+
+  function handleAddToChat(quote: string, page: number, paper?: PaperTab): void {
     setPanelCollapsed('right', false)
     setRightPanelTab('Ask')
     setInjectedPrompt({
-      text: `> "${quote}" (p. ${page})
+      text: `> "${quote}" (${pageReference(page, paper)})
 
 `,
       autoSend: false,
@@ -154,11 +164,11 @@ export function App(): JSX.Element {
     })
   }
 
-  function handleExplain(quote: string, page: number): void {
+  function handleExplain(quote: string, page: number, paper?: PaperTab): void {
     setPanelCollapsed('right', false)
     setRightPanelTab('Ask')
     setInjectedPrompt({
-      text: `Explain this passage from page ${page}:
+      text: `Explain this passage from ${paper && paper.id !== activeTabId ? pageReference(page, paper) : `page ${page}`}:
 
 > "${quote}"`,
       autoSend: true,
@@ -335,7 +345,49 @@ export function App(): JSX.Element {
                   highlightsRevision={activeTabId ? highlightRevisions[activeTabId] ?? 0 : 0}
                   onAddToChat={handleAddToChat}
                   onExplain={handleExplain}
+                  darkPages={darkPages}
+                  onToggleDarkPages={toggleDarkPages}
+                  controls={
+                    activeTabId && !splitTab ? (
+                      <button type="button" title="Read two papers, or two places in one" onClick={() => setSplitId(activeTabId)}>
+                        Split view
+                      </button>
+                    ) : null
+                  }
                 />
+                {splitTab ? (
+                  <section className={styles.splitPane} aria-label="Split view">
+                    <Reader
+                      secondary
+                      slug={splitTab.id}
+                      highlightTool={{ active: highlightActive, color: highlightColor }}
+                      onHighlightCreated={handleHighlightsChanged}
+                      highlightsRevision={highlightRevisions[splitTab.id] ?? 0}
+                      onAddToChat={(quote, page) => handleAddToChat(quote, page, splitTab)}
+                      onExplain={(quote, page) => handleExplain(quote, page, splitTab)}
+                      darkPages={darkPages}
+                      controls={
+                        <>
+                          <select
+                            className={styles.splitSelect}
+                            aria-label="Paper in split view"
+                            value={splitTab.id}
+                            onChange={(event) => setSplitId(event.target.value)}
+                          >
+                            {tabs.map((tab) => (
+                              <option key={tab.id} value={tab.id}>
+                                {tab.title}
+                              </option>
+                            ))}
+                          </select>
+                          <button type="button" onClick={() => setSplitId(null)}>
+                            Close split
+                          </button>
+                        </>
+                      }
+                    />
+                  </section>
+                ) : null}
               </>
             )}
           </div>

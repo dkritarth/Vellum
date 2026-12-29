@@ -30,6 +30,7 @@ import {
   useState,
   type CSSProperties,
   type MouseEvent,
+  type ReactNode,
 } from 'react'
 import { flushSync } from 'react-dom'
 import {
@@ -45,7 +46,15 @@ import { CitationTooltip } from './CitationTooltip'
 import { PageRaster, openRasterWorker, type RasterWorker } from './pageRaster'
 import { ReaderPage } from './ReaderPage'
 import { SelectionMenu } from './SelectionMenu'
-import { anchorFromRange, buildReferenceIndex, type HighlightAnchor, type ReferenceIndex } from './readerText'
+import { Thumbnails } from './Thumbnails'
+import {
+  anchorFromRange,
+  buildReferenceIndex,
+  sameText,
+  type HighlightAnchor,
+  type MarkStyle,
+  type ReferenceIndex,
+} from './readerText'
 import {
   captureZoomAnchor,
   pagesInWindow,
@@ -218,7 +227,16 @@ interface ReaderProps {
   onAddToChat?: (quote: string, page: number) => void
   /** [R1-05] Callback when user clicks 'Explain' on selected text */
   onExplain?: (quote: string, page: number) => void
+  /** Light text on dark paper, photos kept. */
+  darkPages?: boolean
+  onToggleDarkPages?: () => void
+  /** Extra toolbar controls (Split View). */
+  controls?: ReactNode
+  /** The second Split View pane leaves keys pressed outside it to the first. */
+  secondary?: boolean
 }
+
+const MARK_COLORS: Record<MarkStyle, string> = { underline: '#2563eb', strike: '#dc2626' }
 
 const FLASH_DURATION_MS = 1500
 /** Shortest time between redraws at a new scale while zooming. Between them the
@@ -305,6 +323,10 @@ export function Reader({
   onExplain,
   onHighlightCreated,
   highlightsRevision = 0,
+  darkPages = false,
+  onToggleDarkPages,
+  controls,
+  secondary = false,
 }: ReaderProps): JSX.Element {
   const [activeSelection, setActiveSelection] = useState<ActiveSelection | null>(null)
   const [highlightSave, setHighlightSave] = useState<HighlightSave | null>(null)
@@ -328,7 +350,7 @@ export function Reader({
   const scrollPositionRef = useRef<{ top: number; direction: 1 | -1 }>({ top: 0, direction: 1 })
   const [renderWindow, setRenderWindow] = useState({ first: 1, last: 1 })
   const [outline, setOutline] = useState<OutlineItem[]>([])
-  const [tocOpen, setTocOpen] = useState(false)
+  const [sidebar, setSidebar] = useState<'outline' | 'pages' | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -583,7 +605,7 @@ export function Reader({
       if (
         !context ||
         context.page !== input.page ||
-        input.anchor !== JSON.stringify(context.anchor) ||
+        !sameText(input.anchor, context.anchor) ||
         input.quote !== context.quote
       ) {
         retireHighlightSave()
@@ -783,14 +805,25 @@ export function Reader({
       if (!action) return
       const active = document.activeElement
       const root = readerRootRef.current
-      if (active && active !== document.body && !root?.contains(active)) return
+      const outside = !active || active === document.body
+      if (outside ? secondary : !root?.contains(active)) return
       event.preventDefault()
       if (action === 'reset') applyZoom(DEFAULT_SCALE)
       else applyZoom(steppedScale(scaleRef.current, SCALE_STEP, action === 'in' ? 1 : -1))
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [doc, applyZoom])
+  }, [doc, applyZoom, secondary])
+
+  function fit(whole: boolean): void {
+    const viewport = viewportRef.current
+    const size = pageSizes[pageNumber - 1]
+    if (!viewport || !size) return
+    const width = (viewport.clientWidth - 32) / size.width // .pages has 16px padding per side.
+    const page = pageNumber
+    applyZoom(whole ? Math.min(width, (viewport.clientHeight - 2 * JUMP_TOP_MARGIN_PX) / size.height) : width)
+    if (whole) goToPage(page)
+  }
 
   function goToPage(next: number): void {
     const target = clampPage(next, numPages)
@@ -854,7 +887,7 @@ export function Reader({
       previous.slug === slug &&
       previous.page === page &&
       previous.quote === quote &&
-      previous.anchor === JSON.stringify(anchor)
+      sameText(previous.anchor, anchor)
     ) {
       return
     }
@@ -909,6 +942,12 @@ export function Reader({
     if (!slug || !activeSelection?.anchor || currentSave.current) return
     const { page, quote, anchor } = activeSelection
     saveHighlight({ slug, page, color, quote, anchor: JSON.stringify(anchor) })
+  }
+
+  function handleMenuMark(style: MarkStyle): void {
+    if (!slug || !activeSelection?.anchor || currentSave.current) return
+    const { page, quote, anchor } = activeSelection
+    saveHighlight({ slug, page, color: MARK_COLORS[style], quote, anchor: JSON.stringify({ ...anchor, style }) })
   }
 
   function handleMenuAddToChat(): void {
@@ -1045,9 +1084,22 @@ export function Reader({
   return (
     <div ref={readerRootRef} className={styles.reader}>
       <div className={styles.toolbar}>
-        <button type="button" onClick={() => setTocOpen((open) => !open)} aria-pressed={tocOpen}>
-          Outline
-        </button>
+        <div className={styles.pageNav}>
+          <button
+            type="button"
+            onClick={() => setSidebar((open) => (open === 'outline' ? null : 'outline'))}
+            aria-pressed={sidebar === 'outline'}
+          >
+            Outline
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebar((open) => (open === 'pages' ? null : 'pages'))}
+            aria-pressed={sidebar === 'pages'}
+          >
+            Pages
+          </button>
+        </div>
 
         <div className={styles.pageNav}>
           <button
@@ -1089,6 +1141,21 @@ export function Reader({
           >
             +
           </button>
+          <button type="button" onClick={() => fit(false)} disabled={!doc} title="Fit the page width">
+            Fit width
+          </button>
+          <button type="button" onClick={() => fit(true)} disabled={!doc} title="Fit the whole page">
+            Fit page
+          </button>
+        </div>
+
+        <div className={styles.pageNav}>
+          {onToggleDarkPages ? (
+            <button type="button" aria-pressed={darkPages} onClick={onToggleDarkPages} title="Light text on dark paper">
+              Dark pages
+            </button>
+          ) : null}
+          {controls}
         </div>
 
         <form
@@ -1174,8 +1241,11 @@ export function Reader({
           </button>
         </div>
       ) : null}
-      <div className={styles.body}>
-        {tocOpen ? (
+      <div className={styles.body} data-dark-pages={darkPages ? '' : undefined}>
+        {sidebar === 'pages' && raster ? (
+          <Thumbnails raster={raster} sizes={pageSizes} currentPage={pageNumber} onSelect={goToPage} />
+        ) : null}
+        {sidebar === 'outline' ? (
           <nav className={styles.toc} aria-label="Table of contents">
             {outline.length === 0 ? (
               <p className={styles.tocEmpty}>No outline in this PDF.</p>
@@ -1251,6 +1321,7 @@ export function Reader({
                 onAddToChat={handleMenuAddToChat}
                 onExplain={handleMenuExplain}
                 onHighlight={handleMenuHighlight}
+                onMark={handleMenuMark}
                 onClose={() => setActiveSelection(null)}
               />
             ) : null}

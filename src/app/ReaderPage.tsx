@@ -15,6 +15,7 @@ import {
   injectCitationMarkers,
   rangeFromAnchor,
   type HighlightAnchor,
+  type MarkStyle,
   type ReferenceIndex,
 } from './readerText'
 import type { PageRaster } from './pageRaster'
@@ -28,6 +29,7 @@ interface OverlayBox {
   kind: 'highlight' | 'search'
   id?: string
   color?: string
+  style?: MarkStyle
   flash: boolean
   left: number
   top: number
@@ -190,6 +192,7 @@ export const ReaderPage = memo(function ReaderPage({
             kind: 'highlight',
             id: highlight.id,
             color: highlight.color,
+            style: anchor.style,
             flash: highlight.id === flashHighlightId,
           }),
         )
@@ -279,7 +282,7 @@ export const ReaderPage = memo(function ReaderPage({
                 data-highlight-id={box.kind === 'highlight' ? box.id : undefined}
                 data-search-hit={box.kind === 'search' ? '' : undefined}
                 className={[
-                  box.kind === 'search' ? styles.searchHit : styles.highlightRect,
+                  box.kind === 'search' ? styles.searchHit : box.style ? styles[box.style] : styles.highlightRect,
                   box.flash ? styles.highlightRectFlash : '',
                 ]
                   .filter(Boolean)
@@ -289,7 +292,7 @@ export const ReaderPage = memo(function ReaderPage({
                   top: `${box.top * 100}%`,
                   width: `${box.width * 100}%`,
                   height: `${box.height * 100}%`,
-                  background: box.color,
+                  ...(box.style ? { color: box.color } : { background: box.color }),
                 }}
               />
             ))}

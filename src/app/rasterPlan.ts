@@ -13,6 +13,8 @@
 export const BAND_PIXELS = 4_194_304
 /** Long side of a preview, in device pixels, whatever the zoom. */
 const PREVIEW_PIXELS = 640
+/** Long side of a sidebar thumbnail, in device pixels. */
+const THUMBNAIL_PIXELS = 320
 /** Previews kept ready beyond the visible pages, ahead of / behind the reader. */
 const PREVIEWS_AHEAD = 6
 const PREVIEWS_BEHIND = 1
@@ -20,7 +22,7 @@ const PREVIEWS_BEHIND = 1
 export interface RasterJob {
   key: string
   page: number
-  kind: 'preview' | 'sharp'
+  kind: 'preview' | 'sharp' | 'thumbnail'
   /** pdf.js viewport scale, and device pixels per viewport unit. */
   scale: number
   outputScale: number
@@ -57,10 +59,18 @@ export interface RasterView {
 export const rasterBytes = (job: RasterJob): number => job.width * job.height * 4
 
 export function previewJob(page: number, size: PageExtent): RasterJob {
-  const scale = PREVIEW_PIXELS / Math.max(size.width, size.height, 1)
+  return wholePageJob(page, size, 'preview', PREVIEW_PIXELS)
+}
+
+export function thumbnailJob(page: number, size: PageExtent): RasterJob {
+  return wholePageJob(page, size, 'thumbnail', THUMBNAIL_PIXELS)
+}
+
+function wholePageJob(page: number, size: PageExtent, kind: 'preview' | 'thumbnail', pixels: number): RasterJob {
+  const scale = pixels / Math.max(size.width, size.height, 1)
   const width = Math.max(1, Math.floor(size.width * scale))
   const height = Math.max(1, Math.floor(size.height * scale))
-  return { key: `${page}:preview`, page, kind: 'preview', scale, outputScale: 1, y: 0, width, height, pageHeight: height }
+  return { key: `${page}:${kind}`, page, kind, scale, outputScale: 1, y: 0, width, height, pageHeight: height }
 }
 
 /** Every sharp band of a page, top to bottom. */

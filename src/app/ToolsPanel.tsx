@@ -2,7 +2,9 @@
 // file; the open paper is never changed (see core/tools).
 import { useEffect, useRef, useState } from 'react'
 import { PDF_TOOLS, type PdfTool, type ToolExport, type ToolField, type ToolValues } from '../../core/tools/catalog'
+import { placeValues, type PlaceKind } from '../../core/tools/place'
 import { size } from '../../core/tools/report'
+import type { Placement } from './PlacementLayer'
 import { friendlyIpcError } from './ipcError'
 import styles from './ToolsPanel.module.css'
 
@@ -10,11 +12,22 @@ interface ToolsPanelProps {
   slug?: string
   /** Open a finished PDF as a paper of its own. */
   onOpenPaper?: (paper: { slug: string; title: string }) => void
+  /** Asks the reader for a place on the page, or stops asking. */
+  onPlacement?: (placement: Placement | null) => void
+}
+
+const PLACE_FIELDS = ['page', 'x', 'y', 'w', 'h', 'x2', 'y2', 'areas', 'strokes']
+const PLACE_LABELS: Record<PlaceKind, [ask: string, waiting: string]> = {
+  point: ['Choose the place on the page', 'Click where it goes.'],
+  box: ['Drag a box on the page', 'Drag a box where it goes.'],
+  line: ['Drag it on the page', 'Drag from one corner or end to the other.'],
+  areas: ['Mark areas on the page', 'Drag over each area to remove.'],
+  strokes: ['Draw on the page', 'Draw on the page, then press Finish.'],
 }
 
 const GROUPS = [...new Set(PDF_TOOLS.map((tool) => tool.group))]
 
-export function ToolsPanel({ slug, onOpenPaper }: ToolsPanelProps): JSX.Element {
+export function ToolsPanel({ slug, onOpenPaper, onPlacement }: ToolsPanelProps): JSX.Element {
   const [available, setAvailable] = useState<boolean | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -43,10 +56,10 @@ export function ToolsPanel({ slug, onOpenPaper }: ToolsPanelProps): JSX.Element 
       </div>
     )
   }
-  return <Tools key={slug} slug={slug} onOpenPaper={onOpenPaper} />
+  return <Tools key={slug} slug={slug} onOpenPaper={onOpenPaper} onPlacement={onPlacement} />
 }
 
-function Tools({ slug, onOpenPaper }: { slug: string; onOpenPaper?: ToolsPanelProps['onOpenPaper'] }): JSX.Element {
+function Tools({ slug, onOpenPaper, onPlacement }: ToolsPanelProps & { slug: string }): JSX.Element {
   const [toolId, setToolId] = useState(PDF_TOOLS[0].id)
   const [values, setValues] = useState<ToolValues>({})
   const [source, setSource] = useState('')
@@ -68,7 +81,38 @@ function Tools({ slug, onOpenPaper }: { slug: string; onOpenPaper?: ToolsPanelPr
     }
   }, [slug])
 
+  const [placing, setPlacing] = useState(false)
+  function stopPlacing(): void {
+    setPlacing(false)
+    onPlacement?.(null)
+  }
+  // Leaving the tab or the paper ends placing too.
+  useEffect(() => () => onPlacement?.(null), [onPlacement])
+
+  function startPlacing(kind: PlaceKind): void {
+    const several = kind === 'areas' || kind === 'strokes'
+    // Start clean: the layer shows only what is placed from now on.
+    if (several) setValues((current) => ({ ...current, areas: '', strokes: '' }))
+    setPlacing(true)
+    onPlacement?.({
+      kind,
+      onPlace: (placed) => {
+        setValues((current) => placeValues(kind, current, placed))
+        if (!several) stopPlacing()
+      },
+      onCancel: stopPlacing,
+    })
+  }
+
+  /** A place was chosen on the open paper; it means nothing on another file. */
+  function chooseSource(name: string): void {
+    stopPlacing()
+    setSource(name)
+    if (tool.place) setValues((current) => ({ ...current, ...Object.fromEntries(PLACE_FIELDS.map((id) => [id, ''])) }))
+  }
+
   function choose(id: string): void {
+    stopPlacing()
     setToolId(id)
     setValues({})
     setReport(null)
@@ -76,6 +120,7 @@ function Tools({ slug, onOpenPaper }: { slug: string; onOpenPaper?: ToolsPanelPr
   }
 
   async function run(): Promise<void> {
+    stopPlacing()
     setRunning(true)
     setReport(null)
     setError(null)
@@ -131,7 +176,7 @@ function Tools({ slug, onOpenPaper }: { slug: string; onOpenPaper?: ToolsPanelPr
         {exports.some((file) => file.name.endsWith('.pdf')) ? (
           <label className={styles.field}>
             Work on
-            <select value={source} onChange={(event) => setSource(event.target.value)} disabled={running}>
+            <select value={source} onChange={(event) => chooseSource(event.target.value)} disabled={running}>
               <option value="">This paper</option>
               {exports
                 .filter((file) => file.name.endsWith('.pdf'))
@@ -140,6 +185,15 @@ function Tools({ slug, onOpenPaper }: { slug: string; onOpenPaper?: ToolsPanelPr
                 ))}
             </select>
           </label>
+        ) : null}
+        {tool.place && onPlacement && source ? <p className={styles.hint}>To choose the place on the page, open that result first.</p> : null}
+        {tool.place && onPlacement && !source ? (
+          <div className={styles.place}>
+            <button type="button" className={styles.button} aria-pressed={placing} disabled={running} onClick={() => (placing ? stopPlacing() : startPlacing(tool.place as PlaceKind))}>
+              {placing ? (tool.place === 'areas' || tool.place === 'strokes' ? 'Finish' : 'Cancel') : PLACE_LABELS[tool.place][0]}
+            </button>
+            {placing ? <p role="status" className={styles.hint}>{PLACE_LABELS[tool.place][1]} Press Escape to stop.</p> : null}
+          </div>
         ) : null}
         {tool.fields.map((field) => (
           <Field
@@ -243,7 +297,8 @@ function Field({ field, value, papers, onChange }: FieldProps): JSX.Element {
           required={field.required}
           onChange={(event) => {
             const file = event.target.files?.[0]
-            onChange(file ? window.vellum.getPathForFile(file) : '')
+            onChange('')
+            if (file) void window.vellum.toolsChooseFile(file).then(onChange, () => undefined)
           }}
         />
       ) : field.kind === 'lines' ? (

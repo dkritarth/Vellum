@@ -131,3 +131,11 @@
   font-size: 12px;
   cursor: pointer;
 }
+
+.place {
+  margin-bottom: 12px;
+}
+
+.place .hint {
+  margin: 8px 0 0;
+}

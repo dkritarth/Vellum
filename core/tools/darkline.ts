@@ -2,14 +2,16 @@
 // result is a new file under papers/<slug>/exports: the paper's own PDF never
 // changes, because highlights and citations are anchored to its text.
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { constants, existsSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, extname, isAbsolute, join } from 'node:path'
 import { PDF_TOOLS, type ToolExport, type ToolRequest, type ToolResult, type ToolValues } from './catalog.js'
 import { parseOutput, reportOf } from './report.js'
 
 const TIMEOUT_MS = 5 * 60_000
+/** Commands one request may run in a row (a stroke of a drawing each). */
+const MAX_STEPS = 60
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 
@@ -48,7 +50,10 @@ function failure({ stdout, stderr }: Run): string {
   for (const out of [stderr, stdout]) {
     try {
       const error = (JSON.parse(out) as { error?: { message?: unknown } }).error
-      if (typeof error?.message === 'string') return error.message
+      if (typeof error?.message !== 'string') continue
+      const cut = /characters? remains? in the areas \("(.*?)"\)/.exec(error.message)
+      if (cut) return `An area cuts through text (“${cut[1]}”), so nothing was saved. Mark whole lines, with a little space around them.`
+      return error.message
     } catch {
       // Not JSON: a usage error from the argument parser.
     }
@@ -92,7 +97,7 @@ export async function exportPath(dataDir: string, slug: string, name: string): P
 }
 
 /** Check what the renderer sent against the tool's own fields. */
-async function readValues(dataDir: string, fields: (typeof PDF_TOOLS)[number]['fields'], sent: ToolValues): Promise<ToolValues> {
+async function readValues(dataDir: string, fields: (typeof PDF_TOOLS)[number]['fields'], sent: ToolValues, chosen: ReadonlySet<string>): Promise<ToolValues> {
   const values: ToolValues = {}
   for (const field of fields) {
     const raw = sent[field.id] ?? ''
@@ -104,28 +109,38 @@ async function readValues(dataDir: string, fields: (typeof PDF_TOOLS)[number]['f
     }
     if (value.includes('\0') || (field.kind === 'password' && /[\r\n]/.test(value))) throw new Error(`${field.label} has characters that cannot be used.`)
     if (field.kind === 'choice' && !field.options?.some(([option]) => option === value)) throw new Error(`${field.label}: unknown choice.`)
-    if (field.kind === 'file' && !(isAbsolute(value) && existsSync(value))) throw new Error(`${field.label}: that file could not be read.`)
+    // Only files the user picked: a path alone proves nothing.
+    if (field.kind === 'file' && !(isAbsolute(value) && chosen.has(value) && existsSync(value))) throw new Error(`${field.label}: that file could not be read.`)
     values[field.id] = field.kind === 'paper' ? await paperPdf(dataDir, value) : value
   }
   return values
 }
 
-export async function runTool(dataDir: string, request: ToolRequest, command: string | null, now = new Date()): Promise<ToolResult> {
+export async function runTool(dataDir: string, request: ToolRequest, command: string | null, chosen: ReadonlySet<string> = new Set(), now = new Date()): Promise<ToolResult> {
   const darkline = required(command)
   const tool = PDF_TOOLS.find(({ id }) => id === request.tool)
   if (!tool) throw new Error('Unknown tool.')
   const paper = await paperPdf(dataDir, request.slug)
   const source = request.source ? await exportPath(dataDir, request.slug, request.source) : paper
-  const values = await readValues(dataDir, tool.fields, request.values)
+  const values = await readValues(dataDir, tool.fields, request.values, chosen)
   const call = tool.call(source, values)
+  if ((call.then?.length ?? 0) + (call.parts?.length ?? 0) >= MAX_STEPS) throw new Error(`That is more than ${MAX_STEPS} strokes or areas. Do it in parts.`)
 
   const folder = exportsFolder(dataDir, request.slug)
   await mkdir(folder, { recursive: true })
-  // Written aside and moved in when done, so a failed run leaves nothing.
+  // Written aside and copied in when done, so a failed run leaves nothing.
   const work = await mkdtemp(join(folder, '.work-'))
-  const secrets = await mkdtemp(join(tmpdir(), 'vellum-'))
+  const secrets = await mkdtemp(join(tmpdir(), 'vellum-')).catch(async (error: unknown) => {
+    await remove(work)
+    throw error
+  })
+  const files: ToolExport[] = []
   try {
-    const args = [...call.args]
+    for (const part of call.parts ?? []) {
+      const result = await run(darkline, withOptions(part.args, ['--json', '--dry-run', `--output=${join(work, 'part.pdf')}`]), work)
+      if (result.code !== 0) throw new Error(failure(result))
+      reportOf(tool.id, parseOutput(result.stdout), part.values)
+    }
     const options = ['--json']
     if (call.output) options.push(`--output=${join(work, `${call.pattern ?? 'result'}.${call.output}`)}`)
     if (call.folderFlag) options.push(`--${call.folderFlag}=${work}`)
@@ -135,37 +150,66 @@ export async function runTool(dataDir: string, request: ToolRequest, command: st
       await writeFile(path, `${values[field]}\n`, { mode: 0o600 })
       options.push(`--${flag}=${path}`)
     }
-    // Options go right after the command words, before any `--`.
-    const words = args.findIndex((arg) => arg.startsWith('-') || isAbsolute(arg))
-    args.splice(words === -1 ? args.length : words, 0, ...options)
 
-    const result = await run(darkline, args, work)
+    const result = await run(darkline, withOptions(call.args, options), work)
     // Exit 1 is an answer for commands that only report: unsigned, different, not found.
     const answered = result.code === 0 || (result.code === 1 && !call.output && !/"error"/.test(result.stderr))
     if (!answered) throw new Error(failure(result))
-    const report = reportOf(tool.id, parseOutput(result.stdout))
+    const report = reportOf(tool.id, parseOutput(result.stdout), values)
+    for (const [index, step] of (call.then ?? []).entries()) {
+      const [from, to] = [join(work, `result.${call.output}`), join(secrets, `step-${index}.${call.output}`)]
+      const next = await run(darkline, [...step(from), '--json', `--output=${to}`], work)
+      if (next.code !== 0) throw new Error(failure(next))
+      await copyFile(to, from)
+    }
 
     const made = (await readdir(work)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
     const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, '-')
-    const files: ToolExport[] = []
     for (const name of made) {
-      const suffix = call.folderFlag ? `-${name}` : call.pattern ? `-${name}` : extname(name)
-      const path = await freePath(join(folder, `${tool.id}-${stamp}`), suffix)
-      await rename(join(work, name), path)
-      files.push({ name: path.slice(folder.length + 1), path, bytes: (await stat(path)).size })
+      const suffix = call.folderFlag || call.pattern ? `-${name}` : extname(name)
+      files.push(await publish(join(work, name), folder, `${tool.id}-${stamp}`, suffix))
     }
     if (files.length === 0 && call.folderFlag) report.push('There are none in this PDF.')
     return { files, report }
+  } catch (error) {
+    // All of the result or none of it.
+    await Promise.all(files.map(({ path }) => remove(path)))
+    throw error
   } finally {
-    await rm(work, { recursive: true, force: true })
-    await rm(secrets, { recursive: true, force: true })
+    // Each on its own, passwords first: one failing must not keep the other.
+    await remove(secrets)
+    await remove(work)
   }
 }
 
-async function freePath(base: string, suffix: string): Promise<string> {
-  let path = `${base}${suffix}`
-  for (let n = 2; existsSync(path); n += 1) path = `${base}-${n}${suffix}`
-  return path
+/** Options go right after the command words, before any `--`. */
+function withOptions(args: string[], options: string[]): string[] {
+  const words = args.findIndex((arg) => arg.startsWith('-') || isAbsolute(arg))
+  const at = words === -1 ? args.length : words
+  return [...args.slice(0, at), ...options, ...args.slice(at)]
+}
+
+async function remove(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) => {
+    console.error('[tools] Could not remove a temporary file:', error)
+  })
+}
+
+/** Copy a result in under the first free name. The copy itself refuses to
+ * overwrite, so two runs finishing together cannot take the same name. */
+async function publish(from: string, folder: string, base: string, suffix: string): Promise<ToolExport> {
+  for (let n = 1; ; n += 1) {
+    const name = `${base}${n === 1 ? '' : `-${n}`}${suffix}`
+    const path = join(folder, name)
+    try {
+      await copyFile(from, path, constants.COPYFILE_EXCL)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+      await remove(path)
+      throw error
+    }
+    return { name, path, bytes: (await stat(from)).size }
+  }
 }
 
 export interface PaperText {

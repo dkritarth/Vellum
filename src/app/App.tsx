@@ -15,6 +15,7 @@ import { RightPanel, type RightPanelTab } from './RightPanel'
 import type { InjectedPrompt } from './AskPanel'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import { ResizeHandle } from './ResizeHandle'
+import type { Placement } from './PlacementLayer'
 import { useDarkPages } from './darkPages'
 import { usePanelLayout, type PanelSide } from './panelLayout'
 import styles from './App.module.css'
@@ -72,6 +73,7 @@ export function App(): JSX.Element {
   // Bumped when a paper is dropped on a sidebar collection so the Library
   // re-reads tags and the filtered list.
   const [libraryRefreshNonce, setLibraryRefreshNonce] = useState(0)
+  const [placement, setPlacement] = useState<Placement | null>(null)
   const [darkPages, toggleDarkPages] = useDarkPages()
   // Split View: the open paper shown in the second pane.
   const [splitId, setSplitId] = useState<string | null>(null)
@@ -345,15 +347,10 @@ export function App(): JSX.Element {
                   highlightsRevision={activeTabId ? highlightRevisions[activeTabId] ?? 0 : 0}
                   onAddToChat={handleAddToChat}
                   onExplain={handleExplain}
+                  placement={placement}
                   darkPages={darkPages}
                   onToggleDarkPages={toggleDarkPages}
-                  controls={
-                    activeTabId && !splitTab ? (
-                      <button type="button" title="Read two papers, or two places in one" onClick={() => setSplitId(activeTabId)}>
-                        Split view
-                      </button>
-                    ) : null
-                  }
+                  onSplitView={activeTabId && !splitTab ? () => setSplitId(activeTabId) : undefined}
                 />
                 {splitTab ? (
                   <section className={styles.splitPane} aria-label="Split view">
@@ -423,6 +420,7 @@ export function App(): JSX.Element {
           onSessionDisplayed={setDisplayedChatSessionId}
           deletedSessionIds={deletedSessionIds}
           onOpenPaper={openPaper}
+          onPlacement={setPlacement}
         />
         </div>
       </div>

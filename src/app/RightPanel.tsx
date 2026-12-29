@@ -18,6 +18,7 @@ import { DetailsPanel } from './DetailsPanel'
 import { NotesPanel } from './NotesPanel'
 import { ToolsPanel } from './ToolsPanel'
 import type { HighlightRecord } from '../../core/highlights/repo'
+import type { Placement } from './PlacementLayer'
 import styles from './RightPanel.module.css'
 
 const RIGHT_PANEL_TABS = ['Ask', 'Notes', 'Details', 'Annotations', 'Tools'] as const
@@ -37,6 +38,8 @@ interface RightPanelProps {
   onHighlightDeleted?: (paperSlug: string) => void
   /** Opens a finished tool result as a paper. */
   onOpenPaper?: (paper: { slug: string; title: string }) => void
+  /** Asks the reader for a place on the page, or stops asking. */
+  onPlacement?: (placement: Placement | null) => void
   /** Changes after a persisted highlight change for `slug`; refreshes an open list. */
   highlightsRevision?: number
   /** [R1-05] Injected prompt from PDF text selection actions */
@@ -67,6 +70,7 @@ export function RightPanel({
   onSessionDisplayed,
   deletedSessionIds,
   onOpenPaper,
+  onPlacement,
 }: RightPanelProps): JSX.Element {
   const [internalTab, setInternalTab] = useState<RightPanelTab>(defaultTab)
   const activeTab = controlledActiveTab ?? internalTab
@@ -97,7 +101,7 @@ export function RightPanel({
       </div>
 
       <div className={styles.tabPanel} role="tabpanel">
-        {renderTabContent(activeTab, slug, onJumpToHighlight, injectedPrompt, { targetSessionId, targetSessionNonce, onSessionDisplayed }, deletedSessionIds, highlightsRevision, onHighlightDeleted, onInjectedPromptHandled, onOpenPaper)}
+        {renderTabContent(activeTab, slug, onJumpToHighlight, injectedPrompt, { targetSessionId, targetSessionNonce, onSessionDisplayed }, deletedSessionIds, highlightsRevision, onHighlightDeleted, onInjectedPromptHandled, onOpenPaper, onPlacement)}
       </div>
     </aside>
   )
@@ -114,6 +118,7 @@ function renderTabContent(
   onHighlightDeleted?: (paperSlug: string) => void,
   onInjectedPromptHandled?: (nonce: number) => void,
   onOpenPaper?: RightPanelProps['onOpenPaper'],
+  onPlacement?: RightPanelProps['onPlacement'],
 ): JSX.Element {
   switch (tab) {
     case 'Ask':
@@ -131,6 +136,6 @@ function renderTabContent(
     case 'Annotations':
       return <AnnotationsPanel onHighlightDeleted={onHighlightDeleted} slug={slug} onJump={onJumpToHighlight} highlightsRevision={highlightsRevision} />
     case 'Tools':
-      return <ToolsPanel slug={slug} onOpenPaper={onOpenPaper} />
+      return <ToolsPanel slug={slug} onOpenPaper={onOpenPaper} onPlacement={onPlacement} />
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readingPages } from './ReadMode'
@@ -60,4 +60,30 @@ it('splits Read Mode text by page and undoes Markdown escapes', () => {
     { page: 1, text: 'Intro [13]²' },
     { page: 2, text: 'x_1 (a)' },
   ])
+})
+
+it('takes a place from the page, and stops asking when the tool changes', async () => {
+  const onPlacement = vi.fn()
+  render(<ToolsPanel slug="p" onPlacement={onPlacement} />)
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Tool' }), 'note')
+  await userEvent.click(screen.getByRole('button', { name: 'Choose the place on the page' }))
+  const placement = onPlacement.mock.lastCall?.[0]
+  expect(placement.kind).toBe('point')
+  act(() => placement.onPlace({ page: 3, points: [[10, 20]] }))
+  expect(screen.getByRole('textbox', { name: 'Page' })).toHaveValue('3')
+  expect(onPlacement).toHaveBeenLastCalledWith(null)
+  await userEvent.click(screen.getByRole('button', { name: 'Choose the place on the page' }))
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Tool' }), 'draw')
+  expect(onPlacement).toHaveBeenLastCalledWith(null)
+})
+
+it('offers no place on the page for another file, and forgets one already chosen', async () => {
+  api.toolsExports.mockResolvedValue([file])
+  render(<ToolsPanel slug="p" onPlacement={vi.fn()} />)
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Tool' }), 'redact')
+  const areas = screen.getByRole('textbox', { name: /^Areas/ })
+  await userEvent.type(areas, '1:1,1,9,9')
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Work on' }), file.name)
+  expect(areas).toHaveValue('')
+  expect(screen.queryByRole('button', { name: 'Mark areas on the page' })).not.toBeInTheDocument()
 })

@@ -88,6 +88,12 @@ const api = {
   // PDF tools, run by the Darkline command-line tool when it is installed.
   toolsAvailable: (): Promise<boolean> => ipcRenderer.invoke('vellum:tools-available'),
   toolsRun: (request: ToolRequest): Promise<ToolResult> => ipcRenderer.invoke('vellum:tools-run', request),
+  /** The path of a file picked for a tool, which may then be used by it. */
+  toolsChooseFile: async (file: File): Promise<string> => {
+    const path = webUtils.getPathForFile(file)
+    await ipcRenderer.invoke('vellum:tools-file-chosen', path)
+    return path
+  },
   toolsExports: (slug: string): Promise<ToolExport[]> => ipcRenderer.invoke('vellum:tools-exports', slug),
   toolsReveal: (slug: string, name: string): Promise<void> => ipcRenderer.invoke('vellum:tools-reveal', slug, name),
   // Read Mode: the paper as Markdown.

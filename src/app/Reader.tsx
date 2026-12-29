@@ -44,10 +44,12 @@ import type { HighlightColor } from './ReaderToolbar'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import { CitationTooltip } from './CitationTooltip'
 import { PageRaster, openRasterWorker, type RasterWorker } from './pageRaster'
+import { PlacementLayer, type Placement } from './PlacementLayer'
 import { ReadMode } from './ReadMode'
 import { ReaderPage } from './ReaderPage'
 import { SelectionMenu } from './SelectionMenu'
 import { Thumbnails } from './Thumbnails'
+import { ViewMenu } from './ViewMenu'
 import {
   anchorFromRange,
   buildReferenceIndex,
@@ -228,9 +230,13 @@ interface ReaderProps {
   onAddToChat?: (quote: string, page: number) => void
   /** [R1-05] Callback when user clicks 'Explain' on selected text */
   onExplain?: (quote: string, page: number) => void
+  /** A tool waiting for a place on a page. */
+  placement?: Placement | null
   /** Light text on dark paper, photos kept. */
   darkPages?: boolean
   onToggleDarkPages?: () => void
+  /** Opens the second pane. Absent when it is open, or this is it. */
+  onSplitView?: () => void
   /** Extra toolbar controls (Split View). */
   controls?: ReactNode
   /** The second Split View pane leaves keys pressed outside it to the first. */
@@ -274,6 +280,8 @@ function topAnchorPoint(viewport: HTMLElement): { x: number; y: number } {
 }
 
 interface PageSize {
+  /** pdf.js sizes are already multiplied by it; positions in the file are not. */
+  userUnit: number
   width: number
   height: number
 }
@@ -324,8 +332,10 @@ export function Reader({
   onExplain,
   onHighlightCreated,
   highlightsRevision = 0,
+  placement = null,
   darkPages = false,
   onToggleDarkPages,
+  onSplitView,
   controls,
   secondary = false,
 }: ReaderProps): JSX.Element {
@@ -387,6 +397,7 @@ export function Reader({
   const [pinnedPage, setPinnedPage] = useState<number | null>(null)
 
   const numPages = pageSizes.length
+  const placementSizes = useMemo(() => pageSizes.map(({ width, height, userUnit }) => ({ width: width / userUnit, height: height / userUnit })), [pageSizes])
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   viewportRef.current = viewportEl
@@ -401,6 +412,9 @@ export function Reader({
   const gestureAnchorRef = useRef<{ anchor: ZoomAnchor; time: number } | null>(null)
   const slugRef = useRef(slug)
   slugRef.current = slug
+  // The second pane remembers its own place, starting from the first one's.
+  const viewKey = useCallback((paper: string): string => (secondary ? `${paper} split` : paper), [secondary])
+  const savedView = useCallback((paper: string) => viewStateBySlug.get(viewKey(paper)) ?? viewStateBySlug.get(paper), [viewKey])
 
   const saveViewState = useCallback((): void => {
     const viewport = viewportRef.current
@@ -409,8 +423,8 @@ export function Reader({
     const { x, y } = topAnchorPoint(viewport)
     const anchor = captureZoomAnchor(viewport, x, y)
     if (!anchor) return
-    viewStateBySlug.set(current, { scale: scaleRef.current, page: anchor.page, fx: anchor.fx, fy: anchor.fy })
-  }, [])
+    viewStateBySlug.set(viewKey(current), { scale: scaleRef.current, page: anchor.page, fx: anchor.fx, fy: anchor.fy })
+  }, [viewKey])
 
   // Load the document whenever the open paper changes.
   useEffect(() => {
@@ -486,13 +500,14 @@ export function Reader({
         // Requested in parallel: one worker round-trip each.
         const sizes: PageSize[] = await Promise.all(
           Array.from({ length: pdf.numPages }, async (_, i) => {
-            const viewport = (await pdf.getPage(i + 1)).getViewport({ scale: 1 })
-            return { width: viewport.width, height: viewport.height }
+            const page = await pdf.getPage(i + 1)
+            const viewport = page.getViewport({ scale: 1 })
+            return { width: viewport.width, height: viewport.height, userUnit: page.userUnit || 1 }
           }),
         )
         if (cancelled) return
         // Zoom is per paper: the remembered one, else the default.
-        const restoredScale = viewStateBySlug.get(slug)?.scale ?? DEFAULT_SCALE
+        const restoredScale = savedView(slug)?.scale ?? DEFAULT_SCALE
         scaleRef.current = restoredScale
         setScale(restoredScale)
         renderScaleRef.current = restoredScale
@@ -564,7 +579,7 @@ export function Reader({
         void Promise.race([settled, cap]).finally(destroy)
       } else destroy()
     }
-  }, [slug])
+  }, [slug, savedView])
 
   useEffect(() => {
     const version = ++highlightRequest.current
@@ -666,14 +681,14 @@ export function Reader({
     if (!viewport || !doc) return
     viewport.scrollTop = 0
     viewport.scrollLeft = 0
-    const saved = slugRef.current ? viewStateBySlug.get(slugRef.current) : undefined
+    const saved = slugRef.current ? savedView(slugRef.current) : undefined
     if (saved) {
       const { x, y } = topAnchorPoint(viewport)
       restoreZoomAnchor(viewport, { page: saved.page, fx: saved.fx, fy: saved.fy, clientX: x, clientY: y })
       setPageNumber(saved.page)
     }
     updateViewport(false)
-  }, [doc, updateViewport])
+  }, [doc, savedView, updateViewport])
 
 
   useEffect(
@@ -1143,25 +1158,18 @@ export function Reader({
           >
             +
           </button>
-          <button type="button" onClick={() => fit(false)} disabled={!doc} title="Fit the page width">
-            Fit width
-          </button>
-          <button type="button" onClick={() => fit(true)} disabled={!doc} title="Fit the whole page">
-            Fit page
-          </button>
         </div>
 
-        <div className={styles.pageNav}>
-          <button type="button" aria-pressed={readMode} onClick={() => setReadMode((on) => !on)} disabled={!doc} title="The paper as plain text, in reading order">
-            Read mode
-          </button>
-          {onToggleDarkPages ? (
-            <button type="button" aria-pressed={darkPages} onClick={onToggleDarkPages} title="Light text on dark paper">
-              Dark pages
-            </button>
-          ) : null}
-          {controls}
-        </div>
+        <ViewMenu
+          options={[
+            { label: 'Fit width', onSelect: () => fit(false) },
+            { label: 'Fit page', onSelect: () => fit(true) },
+            { label: 'Read mode', title: 'The paper as plain text, in reading order', checked: readMode, onSelect: () => setReadMode((on) => !on) },
+            ...(onToggleDarkPages ? [{ label: 'Dark pages', title: 'Light text on dark paper', checked: darkPages, onSelect: onToggleDarkPages }] : []),
+            ...(onSplitView ? [{ label: 'Split view', title: 'Read two papers, or two places in one', onSelect: onSplitView }] : []),
+          ]}
+        />
+        {controls}
 
         <form
           className={styles.search}
@@ -1247,7 +1255,7 @@ export function Reader({
         </div>
       ) : null}
       <div className={styles.body} data-dark-pages={darkPages ? '' : undefined}>
-        {readMode && docSlug === slug ? <ReadMode slug={slug} page={pageNumber} /> : null}
+        {readMode && !placement && docSlug === slug ? <ReadMode slug={slug} page={pageNumber} /> : null}
         {sidebar === 'pages' && raster ? (
           <Thumbnails raster={raster} sizes={pageSizes} currentPage={pageNumber} onSelect={goToPage} />
         ) : null}
@@ -1314,6 +1322,7 @@ export function Reader({
                   )
                 })
               : null}
+            {placement && doc && docSlug === slug ? <PlacementLayer key={placement.kind} placement={placement} sizes={placementSizes} /> : null}
             {hoveredCitation ? (
               <CitationTooltip text={hoveredCitation.text} left={hoveredCitation.left} top={hoveredCitation.top} />
             ) : null}

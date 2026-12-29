@@ -322,6 +322,13 @@ ipcMain.handle('vellum:highlights-list', (_event, slug: unknown): HighlightRecor
 // and builds the command, so no command line ever crosses this bridge.
 const darkline = (): string | null => findDarkline(runtimePaths().darkline)
 
+// Files the user picked for a tool. Preload adds them from real File objects,
+// so the renderer cannot name a path of its own.
+const chosenFiles = new Set<string>()
+ipcMain.handle('vellum:tools-file-chosen', (_event, path: unknown): void => {
+  if (typeof path === 'string' && path !== '') chosenFiles.add(path)
+})
+
 ipcMain.handle('vellum:tools-available', (): boolean => darkline() !== null)
 
 ipcMain.handle('vellum:tools-run', (_event, value: unknown): Promise<ToolResult> => {
@@ -333,7 +340,7 @@ ipcMain.handle('vellum:tools-run', (_event, value: unknown): Promise<ToolResult>
   if (typeof values !== 'object' || values === null || !Object.values(values).every((v) => typeof v === 'string')) {
     throw new Error('vellum:tools-run: values must be strings')
   }
-  return runTool(resolveDataRoot(), { slug: requireSlug(candidate['slug'], 'vellum:tools-run'), tool, source, values: values as ToolValues }, darkline())
+  return runTool(resolveDataRoot(), { slug: requireSlug(candidate['slug'], 'vellum:tools-run'), tool, source, values: values as ToolValues }, darkline(), chosenFiles)
 })
 
 ipcMain.handle('vellum:tools-exports', (_event, slug: unknown): Promise<ToolExport[]> =>

@@ -5,6 +5,8 @@
 // Values always travel as `--flag=value`, so text that starts with a dash can
 // never become an option of its own.
 
+import { lines, type PlaceKind } from './place.js'
+
 export interface ToolField {
   id: string
   label: string
@@ -23,6 +25,11 @@ export interface ToolCall {
   args: string[]
   /** Extension of the output file, passed as -o. Without it the command only reports. */
   output?: string
+  /** Parts of the request that must each do something on their own, tried
+   * first without writing. Run together, one could hide that another did not. */
+  parts?: Array<{ args: string[]; values: ToolValues }>
+  /** More commands, each run on the file the one before wrote. */
+  then?: Array<(file: string) => string[]>
   /** Output name parts, for commands that write several files. */
   pattern?: string
   /** The command writes into a folder given by this flag instead of -o. */
@@ -37,6 +44,8 @@ export interface PdfTool {
   label: string
   hint: string
   fields: ToolField[]
+  /** The place can be chosen on the page instead of typed. */
+  place?: PlaceKind
   /** `file` is the PDF; paper and file values are already absolute paths. */
   call: (file: string, values: ToolValues) => ToolCall
 }
@@ -66,7 +75,6 @@ function flags(values: ToolValues, names: Record<string, string>): string[] {
   return Object.entries(names).flatMap(([id, flag]) => (values[id] ? [`--${flag}=${values[id]}`] : []))
 }
 const on = (value: string | undefined, flag: string): string[] => (value === 'on' ? [`--${flag}`] : [])
-const lines = (value: string | undefined): string[] => (value ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
 
 /** A command that takes the PDF and a few flags and writes a PDF. */
 function simple(command: string, names: Record<string, string> = {}, extra: string[] = []): PdfTool['call'] {
@@ -101,12 +109,12 @@ export const PDF_TOOLS: PdfTool[] = [
     }),
   },
   {
-    id: 'add-text', group: 'Edit', label: 'Add text', hint: 'Sets new text at a place on a page.',
+    id: 'add-text', group: 'Edit', label: 'Add text', hint: 'Sets new text at a place on a page.', place: 'point',
     fields: [{ id: 'text', label: 'Text', kind: 'lines', required: true }, page, left, top, { id: 'size', label: 'Size', kind: 'text', placeholder: '12' }, { id: 'color', label: 'Colour', kind: 'text', placeholder: 'black or #rrggbb' }],
     call: (file, v) => ({ args: ['add-text', ...flags(v, { page: 'page', text: 'text', size: 'size', color: 'color' }), `--at=${v.x},${v.y}`, file], output: 'pdf' }),
   },
   {
-    id: 'add-image', group: 'Edit', label: 'Add an image', hint: 'Places a PNG, JPEG or SVG on a page.',
+    id: 'add-image', group: 'Edit', label: 'Add an image', hint: 'Places a PNG, JPEG or SVG on a page.', place: 'box',
     fields: [{ id: 'image', label: 'Image', kind: 'file', required: true, accept: '.png,.jpg,.jpeg,.svg' }, page, left, top, { id: 'w', label: 'Width (points)', kind: 'text', required: true }, { id: 'h', label: 'Height (points)', kind: 'text', required: true }],
     call: (file, v) => ({ args: ['add-image', ...flags(v, { page: 'page', image: 'image' }), `--box=${v.x},${v.y},${v.w},${v.h}`, file], output: 'pdf' }),
   },
@@ -165,12 +173,12 @@ export const PDF_TOOLS: PdfTool[] = [
     call: (file, v) => ({ args: ['stamp', ...flags({ ...v, pages: v.pages || '1' }, { standard: 'standard', name: 'name', pages: 'pages' }), file], output: 'pdf' }),
   },
   {
-    id: 'note', group: 'Mark and sign', label: 'Sticky note', hint: 'A note other PDF readers show too.',
+    id: 'note', group: 'Mark and sign', label: 'Sticky note', hint: 'A note other PDF readers show too.', place: 'point',
     fields: [{ id: 'text', label: 'Note', kind: 'lines', required: true }, page, left, top],
     call: (file, v) => ({ args: ['annotate', 'add', '--type=note', ...flags(v, { page: 'page', text: 'text' }), `--at=${v.x},${v.y}`, file], output: 'pdf' }),
   },
   {
-    id: 'shape', group: 'Mark and sign', label: 'Draw a shape', hint: 'A box, ellipse, line or arrow between two corners.',
+    id: 'shape', group: 'Mark and sign', label: 'Draw a shape', hint: 'A box, ellipse, line or arrow between two corners.', place: 'line',
     fields: [{ id: 'type', label: 'Shape', kind: 'choice', options: [['square', 'Rectangle'], ['circle', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']] }, page, left, top, { id: 'x2', label: 'To, from left', kind: 'text', required: true }, { id: 'y2', label: 'To, from top', kind: 'text', required: true }, { id: 'color', label: 'Colour', kind: 'text', placeholder: 'red' }],
     call: (file, v) => {
       const [x, y, x2, y2] = [v.x, v.y, v.x2, v.y2].map(Number)
@@ -181,7 +189,18 @@ export const PDF_TOOLS: PdfTool[] = [
     },
   },
   {
-    id: 'sign-typed', group: 'Mark and sign', label: 'Handwritten signature', hint: 'Your typed name in a handwriting style, or a picture of your signature.',
+    id: 'draw', group: 'Mark and sign', label: 'Draw by hand', hint: 'A signature, circle or sketch, on one page.', place: 'strokes',
+    fields: [{ ...page, id: 'page' }, { id: 'strokes', label: 'Strokes (x,y;x,y, one a line)', kind: 'lines', required: true }, { id: 'color', label: 'Colour', kind: 'text', placeholder: 'black, red or #rrggbb' }, { id: 'width', label: 'Line width (points)', kind: 'text', placeholder: '1.5' }],
+    call: (file, v) => {
+      const pen = (points: string) => (target: string): string[] => [
+        'annotate', 'add', '--type=ink', ...flags({ color: 'black', width: '1.5', ...v }, { page: 'page', color: 'color', width: 'width' }), `--points=${points}`, target,
+      ]
+      const [first, ...rest] = lines(v.strokes).map(pen)
+      return { args: first(file), output: 'pdf', then: rest }
+    },
+  },
+  {
+    id: 'sign-typed', group: 'Mark and sign', label: 'Handwritten signature', hint: 'Your typed name in a handwriting style, or a picture of your signature.', place: 'point',
     fields: [{ id: 'typed', label: 'Name', kind: 'text' }, { id: 'image', label: 'Or a picture', kind: 'file', accept: '.png,.jpg,.jpeg' }, page, left, top],
     call: (file, v) => ({ args: ['annotate', 'sign', ...flags(v.image ? { ...v, typed: '' } : v, { page: 'page', typed: 'typed', image: 'image' }), `--box=${v.x},${v.y},180,48`, file], output: 'pdf' }),
   },
@@ -192,9 +211,19 @@ export const PDF_TOOLS: PdfTool[] = [
   },
 
   {
-    id: 'redact', group: 'Protect', label: 'Redact', hint: 'Removes text for good, then checks that none is left. Look the result over before sharing it.',
-    fields: [{ id: 'text', label: 'Text', kind: 'text' }, { id: 'kind', label: 'Remove', kind: 'choice', options: KINDS }, pages],
-    call: (file, v) => ({ args: ['redact', '--remove-hidden', ...(v.kind ? [`--pattern=${v.kind}`] : [`--text=${v.text ?? ''}`]), ...flags(v, { pages: 'pages' }), file], output: 'pdf' }),
+    id: 'redact', group: 'Protect', label: 'Redact', hint: 'Removes text for good, then checks that none is left. Look the result over before sharing it.', place: 'areas',
+    fields: [{ id: 'text', label: 'Text', kind: 'text' }, { id: 'kind', label: 'Remove', kind: 'choice', options: KINDS }, pages, { id: 'areas', label: 'Areas (page:left,top,width,height, one a line)', kind: 'lines' }],
+    call: (file, v) => {
+      if (!v.text && !v.kind && !v.areas) throw new Error('Give the text to remove, choose a kind, or mark an area on the page.')
+      const command = (what: string[]): string[] => ['redact', '--remove-hidden', ...what, ...flags(v, { pages: 'pages' }), file]
+      const search = v.kind ? [`--pattern=${v.kind}`] : flags(v, { text: 'text' })
+      const areas = lines(v.areas).map((area) => `--area=${area}`)
+      const parts = [
+        ...(search.length > 0 ? [{ args: command(search), values: { ...v, areas: '' } }] : []),
+        ...areas.map((area) => ({ args: command([area]), values: { ...v, text: '', kind: '' } })),
+      ]
+      return { args: command([...search, ...areas]), output: 'pdf', parts: parts.length > 1 ? parts : [] }
+    },
   },
   { id: 'encrypt', group: 'Protect', label: 'Add a password', hint: '256-bit AES. A forgotten password cannot be recovered.', fields: [{ id: 'password', label: 'New password', kind: 'password', required: true }], call: (file) => ({ args: ['encrypt', file], output: 'pdf', secrets: { password: 'user-password-file' } }) },
   { id: 'decrypt', group: 'Protect', label: 'Remove the password', hint: 'Writes a copy that opens without one.', fields: [{ id: 'password', label: 'Password', kind: 'password', required: true }], call: (file) => ({ args: ['decrypt', file], output: 'pdf', secrets: { password: 'password-file' } }) },

@@ -7,7 +7,7 @@ import {
 import type { SuggestedQuestionRecord } from '../core/questions/repo.js'
 import { deleteChatSession, listChatSessions, updateChatSessionTitle } from '../core/chat/repo.js'
 import type { ChatSessionSummary } from '../core/chat/repo.js'
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -43,6 +43,8 @@ import type { NoteRecord } from '../core/notes/repo.js'
 import { createHighlight, deleteHighlight, listHighlights } from '../core/highlights/repo.js'
 import type { HighlightRecord } from '../core/highlights/repo.js'
 import { openDb } from '../core/store/db.js'
+import type { ToolExport, ToolResult, ToolValues } from '../core/tools/catalog.js'
+import { exportPath, findDarkline, listExports, readPaperText, runTool, type PaperText } from '../core/tools/darkline.js'
 import { resolveRuntimePaths } from './paths.js'
 import { mergeLoginShellPath } from './shell-path.js'
 
@@ -315,6 +317,36 @@ ipcMain.handle('vellum:highlights-create', (_event, params: unknown): HighlightR
 ipcMain.handle('vellum:highlights-list', (_event, slug: unknown): HighlightRecord[] => {
   return listHighlights(getDb(), requireSlug(slug, 'vellum:highlights-list'))
 })
+
+// PDF tools. The renderer names a tool and its values; core/tools checks them
+// and builds the command, so no command line ever crosses this bridge.
+ipcMain.handle('vellum:tools-available', (): boolean => findDarkline() !== null)
+
+ipcMain.handle('vellum:tools-run', (_event, value: unknown): Promise<ToolResult> => {
+  const candidate = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const { tool, source, values } = candidate
+  if (typeof tool !== 'string' || (source !== undefined && typeof source !== 'string')) {
+    throw new Error('vellum:tools-run: tool and source must be strings')
+  }
+  if (typeof values !== 'object' || values === null || !Object.values(values).every((v) => typeof v === 'string')) {
+    throw new Error('vellum:tools-run: values must be strings')
+  }
+  return runTool(resolveDataRoot(), { slug: requireSlug(candidate['slug'], 'vellum:tools-run'), tool, source, values: values as ToolValues })
+})
+
+ipcMain.handle('vellum:tools-exports', (_event, slug: unknown): Promise<ToolExport[]> =>
+  listExports(resolveDataRoot(), requireSlug(slug, 'vellum:tools-exports')),
+)
+
+ipcMain.handle('vellum:tools-reveal', async (_event, slug: unknown, name: unknown): Promise<void> => {
+  shell.showItemInFolder(
+    await exportPath(resolveDataRoot(), requireSlug(slug, 'vellum:tools-reveal'), requireNonEmptyId(name, 'vellum:tools-reveal')),
+  )
+})
+
+ipcMain.handle('vellum:paper-text', (_event, slug: unknown): Promise<PaperText> =>
+  readPaperText(resolveDataRoot(), requireSlug(slug, 'vellum:paper-text')),
+)
 
 function requireNonEmptyId(value: unknown, channel: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {

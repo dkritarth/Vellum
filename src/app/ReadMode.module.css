@@ -1,0 +1,40 @@
+.readMode {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow-y: auto;
+  padding: 32px 24px 64px;
+  background: var(--vellum-bg, #101010);
+  outline: none;
+}
+
+.article {
+  max-width: 68ch;
+  margin: 0 auto;
+  font-family: Charter, 'Iowan Old Style', Georgia, serif;
+  font-size: 17px;
+  line-height: 1.65;
+  color: var(--vellum-text, #eaeaea);
+}
+
+.article section > div > * {
+  margin-bottom: 0.9em;
+}
+
+.article [data-level='1'] {
+  font-size: 1.6em;
+  line-height: 1.25;
+}
+
+.article [data-level='2'] {
+  font-size: 1.3em;
+}
+
+.article [data-level='3'] {
+  font-size: 1.12em;
+}
+
+.article table {
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+}

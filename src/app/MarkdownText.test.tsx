@@ -41,4 +41,11 @@ describe('MarkdownText', () => {
   it('keeps fenced code verbatim', () => {
     expect(parseBlocks('```\n**not bold**\n```')).toEqual([{ kind: 'code', text: '**not bold**' }])
   })
+
+  it('renders pipe tables, and leaves a lone line with pipes as text', () => {
+    const { container } = render(<MarkdownText text={'| Model | BLEU |\n| --- | ---: |\n| **Ours** | 28.4 |\n\n| not a table'} />)
+    expect(container.querySelectorAll('th')).toHaveLength(2)
+    expect(container.querySelector('td strong')?.textContent).toBe('Ours')
+    expect(container.querySelector('p')?.textContent).toBe('| not a table')
+  })
 })

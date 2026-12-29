@@ -175,6 +175,21 @@ describe('App shell', () => {
     expect(screen.getByText('ACP Usage & Plan Telemetry')).toBeInTheDocument()
   })
 
+  it('Split View opens a second pane that closes with its paper', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(screen.getByRole('button', { name: 'Library' }))
+    await user.click(await screen.findByText('Attention Is All You Need'))
+    vi.mocked(window.vellum.readPaperFile).mockReturnValue(new Promise(() => {}))
+    await user.click(screen.getByRole('button', { name: 'Close Attention Is All You Need' }))
+    await user.click(screen.getByRole('button', { name: 'Library' }))
+    await user.click(await screen.findByText('Attention Is All You Need'))
+    await user.click(await screen.findByRole('button', { name: 'Split view' }))
+    expect(screen.getByRole('region', { name: 'Split view' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close Attention Is All You Need' }))
+    expect(screen.queryByRole('region', { name: 'Split view' })).not.toBeInTheDocument()
+  })
+
   it('closing the active tab activates a neighbour and closing the last returns to the empty reader', async () => {
     const user = userEvent.setup()
     vi.mocked(window.vellum.listPapers).mockResolvedValue([

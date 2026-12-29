@@ -44,6 +44,7 @@ import type { HighlightColor } from './ReaderToolbar'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import { CitationTooltip } from './CitationTooltip'
 import { PageRaster, openRasterWorker, type RasterWorker } from './pageRaster'
+import { ReadMode } from './ReadMode'
 import { ReaderPage } from './ReaderPage'
 import { SelectionMenu } from './SelectionMenu'
 import { Thumbnails } from './Thumbnails'
@@ -350,6 +351,7 @@ export function Reader({
   const scrollPositionRef = useRef<{ top: number; direction: 1 | -1 }>({ top: 0, direction: 1 })
   const [renderWindow, setRenderWindow] = useState({ first: 1, last: 1 })
   const [outline, setOutline] = useState<OutlineItem[]>([])
+  const [readMode, setReadMode] = useState(false)
   const [sidebar, setSidebar] = useState<'outline' | 'pages' | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1150,6 +1152,9 @@ export function Reader({
         </div>
 
         <div className={styles.pageNav}>
+          <button type="button" aria-pressed={readMode} onClick={() => setReadMode((on) => !on)} disabled={!doc} title="The paper as plain text, in reading order">
+            Read mode
+          </button>
           {onToggleDarkPages ? (
             <button type="button" aria-pressed={darkPages} onClick={onToggleDarkPages} title="Light text on dark paper">
               Dark pages
@@ -1242,6 +1247,7 @@ export function Reader({
         </div>
       ) : null}
       <div className={styles.body} data-dark-pages={darkPages ? '' : undefined}>
+        {readMode && docSlug === slug ? <ReadMode slug={slug} page={pageNumber} /> : null}
         {sidebar === 'pages' && raster ? (
           <Thumbnails raster={raster} sizes={pageSizes} currentPage={pageNumber} onSelect={goToPage} />
         ) : null}

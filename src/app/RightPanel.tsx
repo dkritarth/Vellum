@@ -16,10 +16,11 @@ import { AskPanel } from './AskPanel'
 import type { InjectedPrompt } from './AskPanel'
 import { DetailsPanel } from './DetailsPanel'
 import { NotesPanel } from './NotesPanel'
+import { ToolsPanel } from './ToolsPanel'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import styles from './RightPanel.module.css'
 
-const RIGHT_PANEL_TABS = ['Ask', 'Notes', 'Details', 'Annotations'] as const
+const RIGHT_PANEL_TABS = ['Ask', 'Notes', 'Details', 'Annotations', 'Tools'] as const
 export type RightPanelTab = (typeof RIGHT_PANEL_TABS)[number]
 
 interface RightPanelProps {
@@ -34,6 +35,8 @@ interface RightPanelProps {
    * jump seam not wired (e.g. tests rendering RightPanel standalone). */
   onJumpToHighlight?: (highlight: HighlightRecord) => void
   onHighlightDeleted?: (paperSlug: string) => void
+  /** Opens a finished tool result as a paper. */
+  onOpenPaper?: (paper: { slug: string; title: string }) => void
   /** Changes after a persisted highlight change for `slug`; refreshes an open list. */
   highlightsRevision?: number
   /** [R1-05] Injected prompt from PDF text selection actions */
@@ -63,6 +66,7 @@ export function RightPanel({
   targetSessionNonce,
   onSessionDisplayed,
   deletedSessionIds,
+  onOpenPaper,
 }: RightPanelProps): JSX.Element {
   const [internalTab, setInternalTab] = useState<RightPanelTab>(defaultTab)
   const activeTab = controlledActiveTab ?? internalTab
@@ -93,7 +97,7 @@ export function RightPanel({
       </div>
 
       <div className={styles.tabPanel} role="tabpanel">
-        {renderTabContent(activeTab, slug, onJumpToHighlight, injectedPrompt, { targetSessionId, targetSessionNonce, onSessionDisplayed }, deletedSessionIds, highlightsRevision, onHighlightDeleted, onInjectedPromptHandled)}
+        {renderTabContent(activeTab, slug, onJumpToHighlight, injectedPrompt, { targetSessionId, targetSessionNonce, onSessionDisplayed }, deletedSessionIds, highlightsRevision, onHighlightDeleted, onInjectedPromptHandled, onOpenPaper)}
       </div>
     </aside>
   )
@@ -109,6 +113,7 @@ function renderTabContent(
   highlightsRevision?: number,
   onHighlightDeleted?: (paperSlug: string) => void,
   onInjectedPromptHandled?: (nonce: number) => void,
+  onOpenPaper?: RightPanelProps['onOpenPaper'],
 ): JSX.Element {
   switch (tab) {
     case 'Ask':
@@ -125,5 +130,7 @@ function renderTabContent(
       return <DetailsPanel slug={slug} />
     case 'Annotations':
       return <AnnotationsPanel onHighlightDeleted={onHighlightDeleted} slug={slug} onJump={onJumpToHighlight} highlightsRevision={highlightsRevision} />
+    case 'Tools':
+      return <ToolsPanel slug={slug} onOpenPaper={onOpenPaper} />
   }
 }

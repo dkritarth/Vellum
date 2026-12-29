@@ -422,6 +422,7 @@ export function App(): JSX.Element {
           targetSessionNonce={chatNavigationNonce}
           onSessionDisplayed={setDisplayedChatSessionId}
           deletedSessionIds={deletedSessionIds}
+          onOpenPaper={openPaper}
         />
         </div>
       </div>

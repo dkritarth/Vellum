@@ -15,8 +15,15 @@ type Block =
   | { kind: 'code'; text: string }
   | { kind: 'math'; text: string }
   | { kind: 'rule' }
+  | { kind: 'table'; rows: string[][] }
 
 const LIST_ITEM = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/
+
+const TABLE_RULE = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/
+
+function tableCells(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim())
+}
 
 export function parseBlocks(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
@@ -58,6 +65,14 @@ export function parseBlocks(source: string): Block[] {
     }
     if (trimmed === '') {
       flush()
+      continue
+    }
+    if (trimmed.startsWith('|') && TABLE_RULE.test(lines[i + 1]?.trim() ?? '')) {
+      flush()
+      const rows = [tableCells(trimmed)]
+      for (i += 2; i < lines.length && lines[i].trim().startsWith('|'); i++) rows.push(tableCells(lines[i]))
+      i--
+      blocks.push({ kind: 'table', rows })
       continue
     }
     const heading = trimmed.match(/^(#{1,6})\s+(.*)$/)
@@ -129,7 +144,7 @@ export function MarkdownText({ text }: { text: string }) {
         const key = `b${i}`
         switch (block.kind) {
           case 'heading':
-            return <p key={key} className={styles.heading}>{renderInline(block.text, key)}</p>
+            return <p key={key} className={styles.heading} data-level={block.level}>{renderInline(block.text, key)}</p>
           case 'paragraph':
             return <p key={key}>{withLineBreaks(block.text, key)}</p>
           case 'list': {
@@ -142,6 +157,23 @@ export function MarkdownText({ text }: { text: string }) {
             return <p key={key} className={styles.mathBlock}>{block.text}</p>
           case 'rule':
             return <hr key={key} />
+          case 'table': {
+            const [head, ...body] = block.rows
+            return (
+              <div key={key} className={styles.table}>
+                <table>
+                  <thead>
+                    <tr>{head.map((cell, c) => <th key={c}>{renderInline(cell, `${key}-h${c}`)}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {body.map((row, r) => (
+                      <tr key={r}>{row.map((cell, c) => <td key={c}>{renderInline(cell, `${key}-${r}-${c}`)}</td>)}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          }
           default:
             return <Fragment key={key} />
         }

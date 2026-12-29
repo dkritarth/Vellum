@@ -9,6 +9,8 @@ import type { NoteRecord } from '../core/notes/repo.js'
 import type { HighlightRecord } from '../core/highlights/repo.js'
 import type { CollectionRecord, CollectionTreeItem } from '../core/collections/repo.js'
 import type { UsageRecord, UsageSummary, BackendUsageSummary, ListUsageOptions } from '../core/usage/repo.js'
+import type { ToolExport, ToolRequest, ToolResult } from '../core/tools/catalog.js'
+import type { PaperText } from '../core/tools/darkline.js'
 import type { AcpBackend } from '../core/acp/client.js'
 
 export interface AskUpdatePayload {
@@ -83,6 +85,13 @@ const api = {
   }): Promise<HighlightRecord> => ipcRenderer.invoke('vellum:highlights-create', params),
   highlightsList: (slug: string): Promise<HighlightRecord[]> => ipcRenderer.invoke('vellum:highlights-list', slug),
   highlightsDelete: (id: string): Promise<void> => ipcRenderer.invoke('vellum:highlights-delete', id),
+  // PDF tools, run by the Darkline command-line tool when it is installed.
+  toolsAvailable: (): Promise<boolean> => ipcRenderer.invoke('vellum:tools-available'),
+  toolsRun: (request: ToolRequest): Promise<ToolResult> => ipcRenderer.invoke('vellum:tools-run', request),
+  toolsExports: (slug: string): Promise<ToolExport[]> => ipcRenderer.invoke('vellum:tools-exports', slug),
+  toolsReveal: (slug: string, name: string): Promise<void> => ipcRenderer.invoke('vellum:tools-reveal', slug, name),
+  // Read Mode: the paper as Markdown.
+  paperText: (slug: string): Promise<PaperText> => ipcRenderer.invoke('vellum:paper-text', slug),
   // [P1-10] Ask tab — grounded chat over ACP. -----------------------------
   // Open (or reload) the most recent chat session + history for a paper.
   // Open (or reload) a chat session + history for a paper.

@@ -350,13 +350,7 @@ export function App(): JSX.Element {
                   placement={placement}
                   darkPages={darkPages}
                   onToggleDarkPages={toggleDarkPages}
-                  controls={
-                    activeTabId && !splitTab ? (
-                      <button type="button" title="Read two papers, or two places in one" onClick={() => setSplitId(activeTabId)}>
-                        Split view
-                      </button>
-                    ) : null
-                  }
+                  onSplitView={activeTabId && !splitTab ? () => setSplitId(activeTabId) : undefined}
                 />
                 {splitTab ? (
                   <section className={styles.splitPane} aria-label="Split view">

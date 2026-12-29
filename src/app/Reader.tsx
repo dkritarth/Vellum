@@ -49,6 +49,7 @@ import { ReadMode } from './ReadMode'
 import { ReaderPage } from './ReaderPage'
 import { SelectionMenu } from './SelectionMenu'
 import { Thumbnails } from './Thumbnails'
+import { ViewMenu } from './ViewMenu'
 import {
   anchorFromRange,
   buildReferenceIndex,
@@ -234,6 +235,8 @@ interface ReaderProps {
   /** Light text on dark paper, photos kept. */
   darkPages?: boolean
   onToggleDarkPages?: () => void
+  /** Opens the second pane. Absent when it is open, or this is it. */
+  onSplitView?: () => void
   /** Extra toolbar controls (Split View). */
   controls?: ReactNode
   /** The second Split View pane leaves keys pressed outside it to the first. */
@@ -330,6 +333,7 @@ export function Reader({
   placement = null,
   darkPages = false,
   onToggleDarkPages,
+  onSplitView,
   controls,
   secondary = false,
 }: ReaderProps): JSX.Element {
@@ -1147,25 +1151,18 @@ export function Reader({
           >
             +
           </button>
-          <button type="button" onClick={() => fit(false)} disabled={!doc} title="Fit the page width">
-            Fit width
-          </button>
-          <button type="button" onClick={() => fit(true)} disabled={!doc} title="Fit the whole page">
-            Fit page
-          </button>
         </div>
 
-        <div className={styles.pageNav}>
-          <button type="button" aria-pressed={readMode} onClick={() => setReadMode((on) => !on)} disabled={!doc} title="The paper as plain text, in reading order">
-            Read mode
-          </button>
-          {onToggleDarkPages ? (
-            <button type="button" aria-pressed={darkPages} onClick={onToggleDarkPages} title="Light text on dark paper">
-              Dark pages
-            </button>
-          ) : null}
-          {controls}
-        </div>
+        <ViewMenu
+          options={[
+            { label: 'Fit width', onSelect: () => fit(false) },
+            { label: 'Fit page', onSelect: () => fit(true) },
+            { label: 'Read mode', title: 'The paper as plain text, in reading order', checked: readMode, onSelect: () => setReadMode((on) => !on) },
+            ...(onToggleDarkPages ? [{ label: 'Dark pages', title: 'Light text on dark paper', checked: darkPages, onSelect: onToggleDarkPages }] : []),
+            ...(onSplitView ? [{ label: 'Split view', title: 'Read two papers, or two places in one', onSelect: onSplitView }] : []),
+          ]}
+        />
+        {controls}
 
         <form
           className={styles.search}

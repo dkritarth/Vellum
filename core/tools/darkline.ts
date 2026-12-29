@@ -3,13 +3,15 @@
 // changes, because highlights and citations are anchored to its text.
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, extname, isAbsolute, join } from 'node:path'
 import { PDF_TOOLS, type ToolExport, type ToolRequest, type ToolResult, type ToolValues } from './catalog.js'
 import { parseOutput, reportOf } from './report.js'
 
 const TIMEOUT_MS = 5 * 60_000
+/** Commands one request may run in a row (a stroke of a drawing each). */
+const MAX_STEPS = 60
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 
@@ -48,7 +50,10 @@ function failure({ stdout, stderr }: Run): string {
   for (const out of [stderr, stdout]) {
     try {
       const error = (JSON.parse(out) as { error?: { message?: unknown } }).error
-      if (typeof error?.message === 'string') return error.message
+      if (typeof error?.message !== 'string') continue
+      const cut = /characters? remains? in the areas \("(.*?)"\)/.exec(error.message)
+      if (cut) return `An area cuts through text (“${cut[1]}”), so nothing was saved. Mark whole lines, with a little space around them.`
+      return error.message
     } catch {
       // Not JSON: a usage error from the argument parser.
     }
@@ -118,6 +123,7 @@ export async function runTool(dataDir: string, request: ToolRequest, command: st
   const source = request.source ? await exportPath(dataDir, request.slug, request.source) : paper
   const values = await readValues(dataDir, tool.fields, request.values)
   const call = tool.call(source, values)
+  if ((call.then?.length ?? 0) >= MAX_STEPS) throw new Error(`That is more than ${MAX_STEPS} strokes. Draw it in parts.`)
 
   const folder = exportsFolder(dataDir, request.slug)
   await mkdir(folder, { recursive: true })
@@ -143,7 +149,13 @@ export async function runTool(dataDir: string, request: ToolRequest, command: st
     // Exit 1 is an answer for commands that only report: unsigned, different, not found.
     const answered = result.code === 0 || (result.code === 1 && !call.output && !/"error"/.test(result.stderr))
     if (!answered) throw new Error(failure(result))
-    const report = reportOf(tool.id, parseOutput(result.stdout))
+    const report = reportOf(tool.id, parseOutput(result.stdout), values)
+    for (const [index, step] of (call.then ?? []).entries()) {
+      const [from, to] = [join(work, `result.${call.output}`), join(secrets, `step-${index}.${call.output}`)]
+      const next = await run(darkline, [...step(from), '--json', `--output=${to}`], work)
+      if (next.code !== 0) throw new Error(failure(next))
+      await copyFile(to, from)
+    }
 
     const made = (await readdir(work)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
     const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, '-')

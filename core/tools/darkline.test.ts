@@ -70,9 +70,19 @@ describe('running a tool', () => {
     expect(readdirSync(join(root, 'papers', 'p1', 'exports'))).toEqual([])
   })
 
+  it('draws each stroke on the file the one before made', async () => {
+    const { files } = await run('draw', { page: '1', strokes: '1,1;2,2\n3,3;4,4' })
+    expect(files).toHaveLength(1)
+    expect(call().args).toContain('--points=3,3;4,4')
+    expect(call().args.some((arg) => arg.endsWith('result.pdf') && !arg.startsWith('--'))).toBe(true)
+    await expect(run('draw', { page: '1', strokes: Array(61).fill('1,1;2,2').join('\n') })).rejects.toThrow('strokes')
+  })
+
   it('shows what Darkline said when it fails', async () => {
     reply({ code: 2, stderr: '{"error":{"message":"wrong password"}}' })
     await expect(run('decrypt', { password: 'x' })).rejects.toThrow(/^wrong password$/)
+    reply({ code: 1, stderr: '{"error":{"message":"after redaction, 3 characters remain in the areas (\\"abc\\"), 0 matches remain"}}' })
+    await expect(run('redact', { areas: '1:1,1,9,9' })).rejects.toThrow('cuts through text (“abc”)')
     reply({ code: 2, stderr: "error: invalid value 'x' for '--every'\n\nFor more information" })
     await expect(run('split', { every: 'x' })).rejects.toThrow("invalid value 'x' for '--every'")
   })
@@ -93,6 +103,7 @@ describe('running a tool', () => {
     await expect(run('rotate', { degrees: '45' })).rejects.toThrow('unknown choice')
     await expect(run('add-image', { image: 'relative.png', page: '1', x: '1', y: '1', w: '1', h: '1' })).rejects.toThrow('could not be read')
     await expect(run('split')).rejects.toThrow('is needed')
+    await expect(run('redact')).rejects.toThrow('mark an area')
     reply({ stdout: '{"details":{"replaced":1}}' })
     await run('replace', { query: '--in-place', with: '-x' })
     expect(call().args).toEqual(expect.arrayContaining(['--query=--in-place', '--with=-x']))

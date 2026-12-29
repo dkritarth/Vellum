@@ -44,6 +44,7 @@ import type { HighlightColor } from './ReaderToolbar'
 import type { HighlightRecord } from '../../core/highlights/repo'
 import { CitationTooltip } from './CitationTooltip'
 import { PageRaster, openRasterWorker, type RasterWorker } from './pageRaster'
+import { PlacementLayer, type Placement } from './PlacementLayer'
 import { ReadMode } from './ReadMode'
 import { ReaderPage } from './ReaderPage'
 import { SelectionMenu } from './SelectionMenu'
@@ -228,6 +229,8 @@ interface ReaderProps {
   onAddToChat?: (quote: string, page: number) => void
   /** [R1-05] Callback when user clicks 'Explain' on selected text */
   onExplain?: (quote: string, page: number) => void
+  /** A tool waiting for a place on a page. */
+  placement?: Placement | null
   /** Light text on dark paper, photos kept. */
   darkPages?: boolean
   onToggleDarkPages?: () => void
@@ -324,6 +327,7 @@ export function Reader({
   onExplain,
   onHighlightCreated,
   highlightsRevision = 0,
+  placement = null,
   darkPages = false,
   onToggleDarkPages,
   controls,
@@ -1247,7 +1251,7 @@ export function Reader({
         </div>
       ) : null}
       <div className={styles.body} data-dark-pages={darkPages ? '' : undefined}>
-        {readMode && docSlug === slug ? <ReadMode slug={slug} page={pageNumber} /> : null}
+        {readMode && !placement && docSlug === slug ? <ReadMode slug={slug} page={pageNumber} /> : null}
         {sidebar === 'pages' && raster ? (
           <Thumbnails raster={raster} sizes={pageSizes} currentPage={pageNumber} onSelect={goToPage} />
         ) : null}
@@ -1314,6 +1318,7 @@ export function Reader({
                   )
                 })
               : null}
+            {placement && doc && docSlug === slug ? <PlacementLayer key={placement.kind} placement={placement} sizes={pageSizes} /> : null}
             {hoveredCitation ? (
               <CitationTooltip text={hoveredCitation.text} left={hoveredCitation.left} top={hoveredCitation.top} />
             ) : null}

@@ -433,3 +433,27 @@
   border-bottom: 1px solid var(--vellum-border, #2a2a2a);
   flex-shrink: 0;
 }
+
+/* A tool waiting for a place on a page (PlacementLayer). */
+.placement {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.placementShape {
+  position: absolute;
+  pointer-events: none;
+}
+
+.placementShape * {
+  fill: rgba(64, 128, 255, 0.18);
+  stroke: #2f6fff;
+  stroke-width: 1.5px;
+}
+
+.placementShape polyline {
+  fill: none;
+}

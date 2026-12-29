@@ -19,13 +19,13 @@ export function parseOutput(stdout: string): Json[] {
   }
 }
 
-export function reportOf(tool: string, docs: Json[]): string[] {
+export function reportOf(tool: string, docs: Json[], values: Record<string, string> = {}): string[] {
   const doc = docs[0] ?? {}
-  const all = lines(tool, doc, docs)
+  const all = lines(tool, doc, docs, values)
   return all.length > MAX_LINES ? [...all.slice(0, MAX_LINES), `… and ${all.length - MAX_LINES} more`] : all
 }
 
-function lines(tool: string, doc: Json, docs: Json[]): string[] {
+function lines(tool: string, doc: Json, docs: Json[], values: Record<string, string>): string[] {
   const details = object(doc.details)
   switch (tool) {
     case 'replace': {
@@ -37,9 +37,16 @@ function lines(tool: string, doc: Json, docs: Json[]): string[] {
       ]
     }
     case 'redact': {
-      if (!details.matches) throw new Error('Nothing matched, so nothing was redacted.')
+      const searched = Boolean(values.text || values.kind)
+      if (searched && !details.matches) throw new Error('Nothing matched, so nothing was redacted.')
       if (object(details.verification).verified !== true) throw new Error('The check after redacting still found the text, so no file was kept.')
-      return [`Removed ${text(details.matches)}, and checked that none is left.`, 'Text inside pictures is not searched. Look the result over before sharing it.']
+      const removed = Object.values(object(details.removed)).reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), 0)
+      if (removed === 0) throw new Error('There was nothing to remove in that area.')
+      return [
+        ...(searched ? [`Removed ${text(details.matches)}, and checked that none is left.`, 'Text inside pictures is not searched.'] : []),
+        ...(values.areas ? ['Cleared the areas, and checked that no text is left in them.'] : []),
+        'Look the result over before sharing it.',
+      ]
     }
     case 'verify': {
       const signatures = list(doc.signatures)

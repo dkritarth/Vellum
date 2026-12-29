@@ -76,3 +76,20 @@
 .link {
   text-decoration: underline dotted;
 }
+
+.table {
+  overflow-x: auto;
+}
+
+.table table {
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 4px 8px;
+  border: 1px solid var(--vellum-border, #333333);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}

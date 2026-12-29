@@ -399,6 +399,7 @@ export function App(): JSX.Element {
           onInjectedPromptHandled={handleInjectedPromptHandled}
           targetSessionId={selectedChatSessionId}
           deletedSessionIds={deletedSessionIds}
+          onOpenPaper={openPaper}
         />
         </div>
       </div>

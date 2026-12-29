@@ -102,7 +102,7 @@ const api = {
   questionsRegenerate: (slug: string, backend?: string): Promise<SuggestedQuestionRecord[]> =>
     ipcRenderer.invoke('vellum:questions-regenerate', slug, backend),
   // "New chat": fresh session, empty history, fresh agent conversation.
-  askNewChat: (params: { slug: string; backend: AcpBackend }): Promise<AskOpenResult> =>
+  askNewChat: (params: { slug: string; backend?: AcpBackend }): Promise<AskOpenResult> =>
     ipcRenderer.invoke('vellum:ask-new-chat', params),
   // Starts a turn; resolves immediately with a requestId once the turn is
   // *started* (not once it's done) — the reply streams over `onAskUpdate`.

@@ -1,5 +1,6 @@
 // Runs the actual packaged executable on the GitHub-hosted Apple Silicon Mac.
-// No adapter sign-in is needed; this checks boot, SQLite, PDF and note persistence.
+// No adapter sign-in is needed; this checks boot, SQLite, PDF, the bundled
+// Darkline and note persistence.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -34,6 +35,21 @@ try {
   await window.getByRole('textbox', { name: 'Note', exact: true }).fill('Packaged Mac beta persistence check.')
   await window.getByText('Saved', { exact: true }).waitFor()
   await window.screenshot({ path: path.join(screenshot, 'before-restart.png') })
+  // Only the bundled copy can answer: the runner has no Darkline installed.
+  await window.getByRole('tab', { name: 'Tools', exact: true }).click()
+  await window.getByRole('combobox', { name: 'Tool' }).selectOption('watermark')
+  await window.getByRole('textbox', { name: 'Text', exact: true }).fill('DRAFT')
+  await window.getByRole('button', { name: 'Run', exact: true }).click()
+  await window.getByText(/^Saved watermark-/).waitFor({ timeout: 60_000 })
+  await window.getByRole('combobox', { name: 'Tool' }).selectOption('to-txt')
+  // macOS recognises text itself; elsewhere Darkline needs a model download.
+  if (process.platform === 'darwin') await window.getByLabel('Scanned pages').selectOption('force')
+  await window.getByRole('button', { name: 'Run', exact: true }).click()
+  await window.getByText(/^Saved to-txt-/).waitFor({ timeout: 60_000 })
+  await window.screenshot({ path: path.join(screenshot, 'tools.png') })
+  await window.getByRole('button', { name: 'Read mode', exact: true }).click()
+  await window.locator('[data-read-page]').first().waitFor()
+  await window.screenshot({ path: path.join(screenshot, 'read-mode.png') })
   logs.push(...active.consoleLines)
   await active.app.close()
   active = undefined
@@ -46,7 +62,7 @@ try {
   await window.screenshot({ path: path.join(screenshot, 'after-restart.png') })
   logs.push(...active.consoleLines)
   assertNoConsoleErrors(logs)
-  console.log('PASS: packaged Mac boot, native SQLite, PDF/text layer, and note persistence')
+  console.log('PASS: packaged Mac boot, native SQLite, PDF/text layer, bundled Darkline, and note persistence')
 } catch (error) {
   await captureFailureArtifacts('packaged-mac', { window: active?.window, consoleLines: [...logs, ...(active?.consoleLines ?? [])] })
   throw error

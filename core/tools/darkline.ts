@@ -13,11 +13,13 @@ const TIMEOUT_MS = 5 * 60_000
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 
-/** VELLUM_DARKLINE_PATH, then PATH, then where its installers put it: an app
- * started from the Dock does not get the shell's PATH. */
-export function findDarkline(env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string | null {
+/** VELLUM_DARKLINE_PATH, then the copy shipped with the app, then PATH and
+ * where its installers put it: an app started from the Dock does not get the
+ * shell's PATH. */
+export function findDarkline(bundled?: string, env: NodeJS.ProcessEnv = process.env, exists: (path: string) => boolean = existsSync): string | null {
   const override = env.VELLUM_DARKLINE_PATH?.trim()
   if (override) return exists(override) ? override : null
+  if (bundled && exists(bundled)) return bundled
   const name = process.platform === 'win32' ? 'darkline.exe' : 'darkline'
   const folders = [...(env.PATH ?? '').split(delimiter), join(env.HOME ?? homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
   return folders.filter((folder) => folder !== '').map((folder) => join(folder, name)).find((path) => exists(path)) ?? null
@@ -108,7 +110,7 @@ async function readValues(dataDir: string, fields: (typeof PDF_TOOLS)[number]['f
   return values
 }
 
-export async function runTool(dataDir: string, request: ToolRequest, command = findDarkline(), now = new Date()): Promise<ToolResult> {
+export async function runTool(dataDir: string, request: ToolRequest, command: string | null, now = new Date()): Promise<ToolResult> {
   const darkline = required(command)
   const tool = PDF_TOOLS.find(({ id }) => id === request.tool)
   if (!tool) throw new Error('Unknown tool.')
@@ -174,7 +176,7 @@ export interface PaperText {
 
 /** The paper as Markdown for Read Mode: Darkline's reading order, headings and
  * tables when it is installed, else the text stored at import. */
-export async function readPaperText(dataDir: string, slug: string, command = findDarkline()): Promise<PaperText> {
+export async function readPaperText(dataDir: string, slug: string, command: string | null): Promise<PaperText> {
   const paper = await paperPdf(dataDir, slug)
   if (command) {
     const result = await run(command, ['export', '--to=md', '--images=none', '--page-markers', paper], paperFolder(dataDir, slug)).catch(() => null)

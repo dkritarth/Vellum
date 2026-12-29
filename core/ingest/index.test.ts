@@ -23,7 +23,7 @@ import { addChatMessage, createChatSession, getChatMessages, getChatSession, get
 import { assignPaperToCollection, createCollection, listPaperCollections } from '../collections/repo.js'
 import { openDb } from '../store/db.js'
 import { getNote, upsertNote } from '../notes/repo.js'
-import { fallbackTitle, ingest } from './index.js'
+import { fallbackTitle, ingest, resetIngestBackendMemory } from './index.js'
 
 const FIXTURE_PDF = fileURLToPath(new URL('./fixtures/sample.pdf', import.meta.url))
 
@@ -78,6 +78,215 @@ describe('ingest', () => {
     if (tmpDir) {
       rmSync(tmpDir, { recursive: true, force: true })
       tmpDir = undefined
+    }
+  })
+
+  it.each([
+    ['text/plain', '<html><body>Publisher landing page</body></html>'],
+    ['application/octet-stream', '<!doctype html><title>Sign in</title>'],
+    ['', 'Not a PDF at all'],
+  ])('rejects a non-PDF download served as %s before converting it', async (type, body) => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-notpdf-'))
+    const db = openDb({ path: ':memory:' })
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      // Bytes, not a string: a string body would get text/plain automatically,
+      // and the no-content-type case would not be tested.
+      new Response(new TextEncoder().encode(body), { status: 200, headers: type ? { 'content-type': type } : {} })))
+    try {
+      await expect(ingest('https://93.184.216.34/not-a-pdf.pdf', { db, dataDir: tmpDir, client: new FakeClient([]) }))
+        .rejects.toThrow('did not return a PDF')
+      expect(listPapers(db)).toHaveLength(0)
+    } finally {
+      db.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects a local file that is not a PDF with a clear message', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-notpdf-'))
+    const fake = join(tmpDir, 'notes.pdf')
+    writeFileSync(fake, 'plain text renamed to .pdf')
+    const db = openDb({ path: ':memory:' })
+    try {
+      await expect(ingest(fake, { db, dataDir: tmpDir, client: new FakeClient([]) })).rejects.toThrow('is not a PDF file')
+      expect(listPapers(db)).toHaveLength(0)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps stored metadata, outline, summary and added date when a re-ingest cannot reach an agent', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-keep-'))
+    const db = openDb({ path: ':memory:' })
+    const offline: AcpClient = { newSession: async () => { throw new Error('adapter exited: not signed in') } }
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const before = getPaper(db, first.slug)!
+      expect(before.authors).toEqual(['Agent Author'])
+      expect(before.summary).toBeTruthy()
+
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const second = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: offline })
+      const after = getPaper(db, second.slug)!
+
+      expect(second.slug).toBe(first.slug)
+      expect(after.title).toBe(before.title)
+      expect(after.authors).toEqual(before.authors)
+      expect(after.year).toBe(before.year)
+      expect(after.venue).toBe(before.venue)
+      expect(after.abstract).toBe(before.abstract)
+      expect(after.sections).toEqual(before.sections)
+      expect(after.summary).toBe(before.summary)
+      expect(after.addedAt).toBe(before.addedAt)
+      expect(second.title).toBe(before.title)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('preserves ORCIDs for uniquely matched authors when a refresh omits identifiers', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-orcids-'))
+    const db = openDb({ path: ':memory:' })
+    const client = new FakeClient([textUpdate(AGENT_JSON), doneUpdate])
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      const id = '0000-0002-1825-0097'
+      upsertPaper(db, { ...getPaper(db, first.slug)!, authorOrcids: [id] })
+      const second = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      expect(second.metadata.authorOrcids).toEqual([id])
+      expect(getPaper(db, first.slug)?.authorOrcids).toEqual([id])
+      const changed = AGENT_JSON.replace('"Agent Author"', '"New Author", "Agent Author"')
+      const third = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(changed), doneUpdate]) })
+      expect(third.metadata.authorOrcids).toEqual([null, id])
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each(['stored', 'refreshed'] as const)('does not assign an ORCID to a duplicate name in the %s author list', async (duplicate) => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-duplicate-author-'))
+    const db = openDb({ path: ':memory:' })
+    const name = 'Agent Author'
+    const id = '0000-0002-1825-0097'
+    const single = [name]
+    const pair = [name, name]
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      upsertPaper(db, {
+        ...getPaper(db, first.slug)!,
+        authors: duplicate === 'stored' ? pair : single,
+        authorOrcids: duplicate === 'stored' ? [null, id] : [id],
+      })
+      const authors = duplicate === 'refreshed' ? pair : single
+      const reply = JSON.stringify({ sections: [], metadata: { authors } })
+      const client = new FakeClient([textUpdate(reply), doneUpdate])
+      const result = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      expect(result.metadata.authors).toEqual(authors)
+      expect(result.metadata.authorOrcids).toBeUndefined()
+      expect(getPaper(db, first.slug)?.authorOrcids).toBeUndefined()
+    } finally {
+      db.close()
+    }
+  })
+
+  it('keeps stored fields when a refreshed title arrives with blank metadata', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-blanks-'))
+    const db = openDb({ path: ':memory:' })
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const partial = JSON.stringify({ sections: [], metadata: { title: 'Updated', authors: [' '], venue: '', abstract: ' ' } })
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(partial), doneUpdate]) })
+      expect(getPaper(db, first.slug)).toMatchObject({
+        title: 'Updated', authors: ['Agent Author'], venue: 'Agent Venue', abstract: 'Agent-written abstract.',
+      })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('aborts a refresh when the stored PDF cannot be read', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-unreadable-'))
+    const db = openDb({ path: ':memory:' })
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const read = fs.readFileSync
+      vi.spyOn(fs, 'readFileSync').mockImplementation((path, options) => {
+        if (path === first.paths.pdfPath) throw Object.assign(new Error('read failed'), { code: 'EIO' })
+        return read(path, options)
+      })
+      const before = getPaper(db, first.slug)
+      await expect(ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient() })).rejects.toMatchObject({ code: 'EIO' })
+      expect(getPaper(db, first.slug)).toEqual(before)
+    } finally {
+      vi.restoreAllMocks()
+      db.close()
+    }
+  })
+
+  it('updates metadata when a re-ingest extracts new values, keeping the added date', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-refresh-'))
+    const db = openDb({ path: ':memory:' })
+    const refreshed = JSON.stringify({
+      sections: [{ title: 'Overview', startOffset: 0, endOffset: 30 }],
+      metadata: { title: 'Refreshed Title', authors: ['New Author'], year: 2027 },
+    })
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const before = getPaper(db, first.slug)!
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(refreshed), doneUpdate]) })
+      const after = getPaper(db, first.slug)!
+      expect(after.title).toBe('Refreshed Title')
+      expect(after.authors).toEqual(['New Author'])
+      expect(after.year).toBe(2027)
+      expect(after.sections).toEqual([{ title: 'Overview', startOffset: 0, endOffset: 30 }])
+      // Fields the new extraction omitted keep their stored values.
+      expect(after.venue).toBe(before.venue)
+      expect(after.abstract).toBe(before.abstract)
+      expect(after.addedAt).toBe(before.addedAt)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('starts the summary on the extraction backend and remembers it for the next import', async () => {
+    resetIngestBackendMemory()
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-backend-'))
+    const db = openDb({ path: ':memory:' })
+    const tried: string[] = []
+    const client: AcpClient = {
+      async newSession(backend) {
+        tried.push(backend)
+        if (backend === 'codex') throw new Error('codex: not signed in')
+        return new FakeSession([textUpdate(AGENT_JSON), doneUpdate])
+      },
+    }
+    try {
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      // Extraction: codex fails, claude works. Summary starts on claude.
+      expect(tried).toEqual(['codex', 'claude', 'claude'])
+      tried.length = 0
+      // No chat preference: the remembered backend skips the failed probe.
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client })
+      expect(tried).toEqual(['claude', 'claude'])
+      tried.length = 0
+      // The user's chat backend still goes first (they may have signed in
+      // since), with the remembered backend as the next try.
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client, backend: 'codex' })
+      expect(tried).toEqual(['codex', 'claude', 'claude'])
+      // Remembered Claude must not displace Codex behind an explicit preference.
+      tried.length = 0
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, backend: 'antigravity', client: {
+        async newSession(backend) {
+          tried.push(backend)
+          if (backend === 'antigravity') throw new Error('unavailable')
+          return new FakeSession([textUpdate(AGENT_JSON), doneUpdate])
+        },
+      } })
+      expect(tried).toEqual(['antigravity', 'codex', 'codex'])
+    } finally {
+      db.close()
+      resetIngestBackendMemory()
     }
   })
 
@@ -752,6 +961,57 @@ describe('ingest', () => {
     vi.stubGlobal('fetch', fetchMock)
   }
 
+  it('keeps the stored outline when a re-ingest salvages fewer sections from degraded output', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-degraded-'))
+    const db = openDb({ path: ':memory:' })
+    // One of the two sections has no title, so extraction is degraded and
+    // keeps only the valid one.
+    const partial = JSON.stringify({
+      sections: [{ title: 'Only Valid', startOffset: 0, endOffset: 20 }, { startOffset: 21, endOffset: 100 }],
+      metadata: { title: 'Sample Paper Title (agent-refined)' },
+    })
+    try {
+      const first = await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const before = getPaper(db, first.slug)!
+      expect(before.sections).toHaveLength(2)
+      await ingest(FIXTURE_PDF, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(partial), doneUpdate]) })
+      expect(getPaper(db, first.slug)!.sections).toEqual(before.sections)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('does not carry stored metadata over when a re-ingested DOI returns different PDF bytes', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-changed-'))
+    const db = openDb({ path: ':memory:' })
+    const doi = '10.1371/journal.pone.0000308'
+    const offline: AcpClient = { newSession: async () => { throw new Error('adapter exited: not signed in') } }
+    try {
+      stubCrossrefFetch(readFileSync(FIXTURE_PDF))
+      const first = await ingest(doi, { db, dataDir: tmpDir, client: new FakeClient([textUpdate(AGENT_JSON), doneUpdate]) })
+      const before = getPaper(db, first.slug)!
+      expect(before.abstract).toBe('Agent-written abstract.')
+      expect(before.sections).toHaveLength(2)
+
+      vi.unstubAllGlobals()
+      stubCrossrefFetch(readFileSync(fileURLToPath(new URL('./fixtures/sample2.pdf', import.meta.url))))
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const second = await ingest(doi, { db, dataDir: tmpDir, client: offline })
+      const after = getPaper(db, second.slug)!
+      expect(second.slug).toBe(first.slug)
+      // Agent-only fields described the old PDF; Crossref fields are refetched.
+      expect(after.abstract).toBeUndefined()
+      expect(after.venue).toBeUndefined()
+      expect(after.summary).toBeUndefined()
+      expect(after.sections).toEqual([])
+      expect(after.authors).toEqual(['Ada Lovelace', 'Alan Turing'])
+      expect(after.addedAt).toBe(before.addedAt)
+    } finally {
+      db.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('leaves existing paper files, database and notes unchanged when a DOI returns HTML', async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'vellum-ingest-'))
     const db = openDb({ path: ':memory:' })
@@ -778,7 +1038,7 @@ describe('ingest', () => {
       }))
 
       await expect(ingest(doi, { db, dataDir: tmpDir, client }))
-        .rejects.toThrow(/DOI PDF resolved to a web page.*direct PDF URL/)
+        .rejects.toThrow(/DOI PDF did not return a PDF.*web page.*direct PDF URL/)
       expect(client.session).toBeUndefined()
       expect(listPapers(db)).toEqual(rows)
       expect(getNote(db, paper.slug)).toEqual(note)

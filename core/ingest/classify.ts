@@ -8,6 +8,7 @@
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export type InputKind = 'arxiv' | 'doi' | 'pdf_url' | 'local_pdf'
 
@@ -23,7 +24,7 @@ export interface ClassifiedInput {
 
 // Matches modern arXiv ids and arxiv.org URLs.
 // New style: 4 digits . 4-5 digits, optional version suffix (vN).
-const ARXIV_ID_RE = /^(\d{4}\.\d{4,5})(v\d+)?$/
+const ARXIV_ID_RE = /^(\d{4}\.\d{4,5})(v\d+)?$/i
 const ARXIV_URL_RE =
   /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/(?<id>\d{4}\.\d{4,5})(?<version>v\d+)?(?:\.pdf)?\/?$/i
 
@@ -36,6 +37,9 @@ const LEGACY_ARXIV_URL_RE = /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/(.+?
 // DOI: "10.<registrant>/<suffix>" per the DOI handbook, bare or as a URL.
 const DOI_BARE_RE = /^10\.\d{4,9}\/\S+$/
 const DOI_URL_RE = /^https?:\/\/(dx\.)?doi\.org\/(10\.\d{4,9}\/\S+)$/i
+// arXiv registers DOIs with DataCite (printed on arXiv PDFs since 2022);
+// Crossref has no record of them, so they route to the arXiv path.
+const ARXIV_DOI_RE = /^10\.48550\/arxiv\.(.+)$/i
 
 /**
  * Filesystem-safe slug: lowercase, [a-z0-9._-] only, no path separators.
@@ -59,21 +63,32 @@ function sourceInput(kind: 'doi' | 'pdf_url' | 'local_pdf', name: string, value:
 }
 
 export function classifyInput(raw: string): ClassifiedInput {
-  const trimmed = raw.trim()
+  let trimmed = raw.trim()
   if (trimmed.length === 0) {
     throw new Error('classifyInput: empty input')
   }
+  if (/^file:/i.test(trimmed)) {
+    try {
+      trimmed = fileURLToPath(trimmed)
+    } catch {
+      throw new Error(`classifyInput: malformed file URL: ${trimmed}`)
+    }
+  }
+  // Ignore tracking parameters only when matching an identifier. For a
+  // generic PDF, the original query can select a different document.
+  const link = /^https?:\/\//i.test(trimmed) ? trimmed.replace(/[?#].*$/, '') : trimmed
 
-  const arxivUrlMatch = trimmed.match(ARXIV_URL_RE)
+  const arxivUrlMatch = link.match(ARXIV_URL_RE)
   if (arxivUrlMatch?.groups) {
-    const id = arxivUrlMatch.groups.id + (arxivUrlMatch.groups.version ?? '')
+    const id = arxivUrlMatch.groups.id + (arxivUrlMatch.groups.version ?? '').toLowerCase()
     return { kind: 'arxiv', slug: `arxiv-${id}`, value: id }
   }
   if (ARXIV_ID_RE.test(trimmed)) {
-    return { kind: 'arxiv', slug: `arxiv-${trimmed}`, value: trimmed }
+    const id = trimmed.toLowerCase()
+    return { kind: 'arxiv', slug: `arxiv-${id}`, value: id }
   }
 
-  const legacyId = trimmed.match(LEGACY_ARXIV_URL_RE)?.[1] ?? trimmed
+  const legacyId = link.match(LEGACY_ARXIV_URL_RE)?.[1] ?? trimmed
   const legacyMatch = legacyId.match(LEGACY_ARXIV_RE)
   if (legacyMatch?.groups) {
     const { archive, number, version = '' } = legacyMatch.groups
@@ -81,8 +96,25 @@ export function classifyInput(raw: string): ClassifiedInput {
     return { kind: 'arxiv', slug: `arxiv-${id.replace('/', '-')}`, value: id }
   }
 
-  const doiUrlMatch = trimmed.match(DOI_URL_RE)
-  const doiName = doiUrlMatch ? decodeURIComponent(doiUrlMatch[2]) : trimmed
+  const doiUrlMatch = link.match(DOI_URL_RE)
+  let doiName = trimmed
+  if (doiUrlMatch) {
+    try {
+      doiName = decodeURIComponent(doiUrlMatch[2])
+    } catch {
+      throw new Error(`classifyInput: malformed DOI URL: ${trimmed}`)
+    }
+  }
+  const arxivDoi = doiName.match(ARXIV_DOI_RE)
+  if (arxivDoi) {
+    // Only an arXiv identifier may follow the prefix. Classifying an arbitrary
+    // remainder would let a DOI string become a local path or a download URL.
+    const id = arxivDoi[1]
+    if (!ARXIV_ID_RE.test(id) && !LEGACY_ARXIV_RE.test(id)) {
+      throw new Error(`classifyInput: unrecognized arXiv DOI: ${trimmed}`)
+    }
+    return classifyInput(id)
+  }
   if (DOI_BARE_RE.test(doiName)) {
     // DOI case folding applies to ASCII letters; URL escaping is transport-only.
     // https://www.crossref.org/documentation/member-setup/constructing-your-dois/

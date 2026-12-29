@@ -117,7 +117,7 @@ async function runGateCertification() {
     const rightPanelTabs = window1.locator('aside[aria-label="Paper panel"] [role="tab"]')
     const tabCount = await rightPanelTabs.count()
     console.log(`   RightPanel Tab Count: ${tabCount}`)
-    if (tabCount !== 4) throw new Error(`Expected 4 tabs in RightPanel, found ${tabCount}`)
+    if (tabCount !== 5) throw new Error(`Expected 5 tabs in RightPanel, found ${tabCount}`)
 
     await rightPanelTabs.nth(1).click() // Notes
     console.log('   Clicked Notes tab')

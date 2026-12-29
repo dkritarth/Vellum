@@ -21,7 +21,9 @@ export function parseOutput(stdout: string): Json[] {
 
 export function reportOf(tool: string, docs: Json[], values: Record<string, string> = {}): string[] {
   const doc = docs[0] ?? {}
-  const all = lines(tool, doc, docs, values)
+  // Redaction has its own wording for the only thing Darkline always warns of.
+  const warnings = (Array.isArray(doc.warnings) ? doc.warnings : []).map(text).filter((line) => line !== '' && !/^redact is experimental/.test(line))
+  const all = [...lines(tool, doc, docs, values), ...warnings]
   return all.length > MAX_LINES ? [...all.slice(0, MAX_LINES), `… and ${all.length - MAX_LINES} more`] : all
 }
 
@@ -33,6 +35,7 @@ function lines(tool: string, doc: Json, docs: Json[], values: Record<string, str
       if (!details.replaced) throw new Error(refused.length ? `Nothing was replaced: ${text(refused[0].reason)}` : 'That text is not in the PDF.')
       return [
         `Replaced ${text(details.replaced)}.`,
+        ...(Number(details.left) > 0 ? [`NOT everything was changed: the text is still there in ${text(details.left)} place${Number(details.left) === 1 ? '' : 's'}.`] : []),
         ...refused.map((r) => `Page ${text(r.page)} left as it was: ${text(r.reason)}`),
       ]
     }
@@ -94,7 +97,7 @@ function lines(tool: string, doc: Json, docs: Json[], values: Record<string, str
       return before > 0 && after > 0 ? [`${size(before)} → ${size(after)}`] : []
     }
     default:
-      return Array.isArray(doc.warnings) ? doc.warnings.map(text).filter(Boolean) : []
+      return []
   }
 }
 

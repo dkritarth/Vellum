@@ -76,3 +76,14 @@ it('takes a place from the page, and stops asking when the tool changes', async 
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Tool' }), 'draw')
   expect(onPlacement).toHaveBeenLastCalledWith(null)
 })
+
+it('offers no place on the page for another file, and forgets one already chosen', async () => {
+  api.toolsExports.mockResolvedValue([file])
+  render(<ToolsPanel slug="p" onPlacement={vi.fn()} />)
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Tool' }), 'redact')
+  const areas = screen.getByRole('textbox', { name: /^Areas/ })
+  await userEvent.type(areas, '1:1,1,9,9')
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Work on' }), file.name)
+  expect(areas).toHaveValue('')
+  expect(screen.queryByRole('button', { name: 'Mark areas on the page' })).not.toBeInTheDocument()
+})

@@ -25,6 +25,9 @@ export interface ToolCall {
   args: string[]
   /** Extension of the output file, passed as -o. Without it the command only reports. */
   output?: string
+  /** Parts of the request that must each do something on their own, tried
+   * first without writing. Run together, one could hide that another did not. */
+  parts?: Array<{ args: string[]; values: ToolValues }>
   /** More commands, each run on the file the one before wrote. */
   then?: Array<(file: string) => string[]>
   /** Output name parts, for commands that write several files. */
@@ -212,8 +215,14 @@ export const PDF_TOOLS: PdfTool[] = [
     fields: [{ id: 'text', label: 'Text', kind: 'text' }, { id: 'kind', label: 'Remove', kind: 'choice', options: KINDS }, pages, { id: 'areas', label: 'Areas (page:left,top,width,height, one a line)', kind: 'lines' }],
     call: (file, v) => {
       if (!v.text && !v.kind && !v.areas) throw new Error('Give the text to remove, choose a kind, or mark an area on the page.')
-      const what = [...(v.kind ? [`--pattern=${v.kind}`] : flags(v, { text: 'text' })), ...lines(v.areas).map((area) => `--area=${area}`)]
-      return { args: ['redact', '--remove-hidden', ...what, ...flags(v, { pages: 'pages' }), file], output: 'pdf' }
+      const command = (what: string[]): string[] => ['redact', '--remove-hidden', ...what, ...flags(v, { pages: 'pages' }), file]
+      const search = v.kind ? [`--pattern=${v.kind}`] : flags(v, { text: 'text' })
+      const areas = lines(v.areas).map((area) => `--area=${area}`)
+      const parts = [
+        ...(search.length > 0 ? [{ args: command(search), values: { ...v, areas: '' } }] : []),
+        ...areas.map((area) => ({ args: command([area]), values: { ...v, text: '', kind: '' } })),
+      ]
+      return { args: command([...search, ...areas]), output: 'pdf', parts: parts.length > 1 ? parts : [] }
     },
   },
   { id: 'encrypt', group: 'Protect', label: 'Add a password', hint: '256-bit AES. A forgotten password cannot be recovered.', fields: [{ id: 'password', label: 'New password', kind: 'password', required: true }], call: (file) => ({ args: ['encrypt', file], output: 'pdf', secrets: { password: 'user-password-file' } }) },

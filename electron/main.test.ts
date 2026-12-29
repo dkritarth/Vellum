@@ -44,6 +44,7 @@ vi.mock('electron', async () => {
   return {
     app,
     BrowserWindow,
+    webUtils: { getPathForFile: () => undefined },
     ipcMain: {
       handle: (channel: string, handler: unknown) => {
         if (electron.handlers.has(channel)) throw new Error(`Duplicate handler: ${channel}`)

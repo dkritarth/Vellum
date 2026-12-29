@@ -16,6 +16,7 @@ interface ToolsPanelProps {
   onPlacement?: (placement: Placement | null) => void
 }
 
+const PLACE_FIELDS = ['page', 'x', 'y', 'w', 'h', 'x2', 'y2', 'areas', 'strokes']
 const PLACE_LABELS: Record<PlaceKind, [ask: string, waiting: string]> = {
   point: ['Choose the place on the page', 'Click where it goes.'],
   box: ['Drag a box on the page', 'Drag a box where it goes.'],
@@ -103,6 +104,13 @@ function Tools({ slug, onOpenPaper, onPlacement }: ToolsPanelProps & { slug: str
     })
   }
 
+  /** A place was chosen on the open paper; it means nothing on another file. */
+  function chooseSource(name: string): void {
+    stopPlacing()
+    setSource(name)
+    if (tool.place) setValues((current) => ({ ...current, ...Object.fromEntries(PLACE_FIELDS.map((id) => [id, ''])) }))
+  }
+
   function choose(id: string): void {
     stopPlacing()
     setToolId(id)
@@ -168,7 +176,7 @@ function Tools({ slug, onOpenPaper, onPlacement }: ToolsPanelProps & { slug: str
         {exports.some((file) => file.name.endsWith('.pdf')) ? (
           <label className={styles.field}>
             Work on
-            <select value={source} onChange={(event) => setSource(event.target.value)} disabled={running}>
+            <select value={source} onChange={(event) => chooseSource(event.target.value)} disabled={running}>
               <option value="">This paper</option>
               {exports
                 .filter((file) => file.name.endsWith('.pdf'))
@@ -178,7 +186,8 @@ function Tools({ slug, onOpenPaper, onPlacement }: ToolsPanelProps & { slug: str
             </select>
           </label>
         ) : null}
-        {tool.place && onPlacement ? (
+        {tool.place && onPlacement && source ? <p className={styles.hint}>To choose the place on the page, open that result first.</p> : null}
+        {tool.place && onPlacement && !source ? (
           <div className={styles.place}>
             <button type="button" className={styles.button} aria-pressed={placing} disabled={running} onClick={() => (placing ? stopPlacing() : startPlacing(tool.place as PlaceKind))}>
               {placing ? (tool.place === 'areas' || tool.place === 'strokes' ? 'Finish' : 'Cancel') : PLACE_LABELS[tool.place][0]}
@@ -288,7 +297,8 @@ function Field({ field, value, papers, onChange }: FieldProps): JSX.Element {
           required={field.required}
           onChange={(event) => {
             const file = event.target.files?.[0]
-            onChange(file ? window.vellum.getPathForFile(file) : '')
+            onChange('')
+            if (file) void window.vellum.toolsChooseFile(file).then(onChange, () => undefined)
           }}
         />
       ) : field.kind === 'lines' ? (

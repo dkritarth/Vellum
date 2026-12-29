@@ -70,6 +70,30 @@ describe('running a tool', () => {
     expect(readdirSync(join(root, 'papers', 'p1', 'exports'))).toEqual([])
   })
 
+  it('tries each part of a redaction alone, so one cannot hide that another removed nothing', async () => {
+    reply({ stdout: JSON.stringify({ details: { matches: 3, removed: { glyphs_removed: 9 }, verification: { verified: true } } }) })
+    await run('redact', { text: 'x', areas: '1:1,1,9,9' })
+    const redact = PDF_TOOLS.find(({ id }) => id === 'redact')
+    const parts = redact?.call('/p.pdf', { text: 'x', areas: '1:1,1,9,9\n2:1,1,9,9' }).parts
+    expect(parts?.map(({ args }) => args.filter((arg) => /^--(text|area)=/.test(arg)))).toEqual([['--text=x'], ['--area=1:1,1,9,9'], ['--area=2:1,1,9,9']])
+    reply({ stdout: JSON.stringify({ details: { matches: 0, removed: { glyphs_removed: 9 }, verification: { verified: true } } }) })
+    await expect(run('redact', { text: 'x', areas: '1:1,1,9,9' })).rejects.toThrow('Nothing matched')
+    expect(call().args).toContain('--dry-run')
+  })
+
+  it('says when a replacement is incomplete or broke a signature', async () => {
+    reply({ stdout: JSON.stringify({ details: { replaced: 2, left: 1 }, warnings: ['this invalidates 1 signature'] }) })
+    expect((await run('replace', { query: 'x' })).report).toEqual(['Replaced 2.', expect.stringContaining('still there in 1 place.'), 'this invalidates 1 signature'])
+  })
+
+  it('gives results that finish together different names', async () => {
+    const now = new Date()
+    const same = () => runTool(root, { slug: 'p1', tool: 'compress', values: {} }, bin, new Set(), now)
+    // The stand-in notes one call at a time; only the outputs matter here.
+    const results = await Promise.all([same(), same(), same()])
+    expect(new Set(results.flatMap(({ files }) => files.map(({ name }) => name))).size).toBe(3)
+  })
+
   it('draws each stroke on the file the one before made', async () => {
     const { files } = await run('draw', { page: '1', strokes: '1,1;2,2\n3,3;4,4' })
     expect(files).toHaveLength(1)
@@ -101,7 +125,12 @@ describe('running a tool', () => {
     await expect(run('compress', {}, '../paper.pdf')).rejects.toThrow('no longer there')
     await expect(exportPath(root, 'p1', '../paper.pdf')).rejects.toThrow('no longer there')
     await expect(run('rotate', { degrees: '45' })).rejects.toThrow('unknown choice')
-    await expect(run('add-image', { image: 'relative.png', page: '1', x: '1', y: '1', w: '1', h: '1' })).rejects.toThrow('could not be read')
+    const image = join(root, 'private.png')
+    writeFileSync(image, 'png')
+    const values = { image, page: '1', x: '1', y: '1', w: '1', h: '1' }
+    await expect(run('add-image', values)).rejects.toThrow('could not be read')
+    await runTool(root, { slug: 'p1', tool: 'add-image', values }, bin, new Set([image]))
+    expect(call().args).toContain(`--image=${image}`)
     await expect(run('split')).rejects.toThrow('is needed')
     await expect(run('redact')).rejects.toThrow('mark an area')
     reply({ stdout: '{"details":{"replaced":1}}' })

@@ -280,6 +280,8 @@ function topAnchorPoint(viewport: HTMLElement): { x: number; y: number } {
 }
 
 interface PageSize {
+  /** pdf.js sizes are already multiplied by it; positions in the file are not. */
+  userUnit: number
   width: number
   height: number
 }
@@ -395,6 +397,7 @@ export function Reader({
   const [pinnedPage, setPinnedPage] = useState<number | null>(null)
 
   const numPages = pageSizes.length
+  const placementSizes = useMemo(() => pageSizes.map(({ width, height, userUnit }) => ({ width: width / userUnit, height: height / userUnit })), [pageSizes])
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   viewportRef.current = viewportEl
@@ -409,6 +412,9 @@ export function Reader({
   const gestureAnchorRef = useRef<{ anchor: ZoomAnchor; time: number } | null>(null)
   const slugRef = useRef(slug)
   slugRef.current = slug
+  // The second pane remembers its own place, starting from the first one's.
+  const viewKey = useCallback((paper: string): string => (secondary ? `${paper} split` : paper), [secondary])
+  const savedView = useCallback((paper: string) => viewStateBySlug.get(viewKey(paper)) ?? viewStateBySlug.get(paper), [viewKey])
 
   const saveViewState = useCallback((): void => {
     const viewport = viewportRef.current
@@ -417,8 +423,8 @@ export function Reader({
     const { x, y } = topAnchorPoint(viewport)
     const anchor = captureZoomAnchor(viewport, x, y)
     if (!anchor) return
-    viewStateBySlug.set(current, { scale: scaleRef.current, page: anchor.page, fx: anchor.fx, fy: anchor.fy })
-  }, [])
+    viewStateBySlug.set(viewKey(current), { scale: scaleRef.current, page: anchor.page, fx: anchor.fx, fy: anchor.fy })
+  }, [viewKey])
 
   // Load the document whenever the open paper changes.
   useEffect(() => {
@@ -494,13 +500,14 @@ export function Reader({
         // Requested in parallel: one worker round-trip each.
         const sizes: PageSize[] = await Promise.all(
           Array.from({ length: pdf.numPages }, async (_, i) => {
-            const viewport = (await pdf.getPage(i + 1)).getViewport({ scale: 1 })
-            return { width: viewport.width, height: viewport.height }
+            const page = await pdf.getPage(i + 1)
+            const viewport = page.getViewport({ scale: 1 })
+            return { width: viewport.width, height: viewport.height, userUnit: page.userUnit || 1 }
           }),
         )
         if (cancelled) return
         // Zoom is per paper: the remembered one, else the default.
-        const restoredScale = viewStateBySlug.get(slug)?.scale ?? DEFAULT_SCALE
+        const restoredScale = savedView(slug)?.scale ?? DEFAULT_SCALE
         scaleRef.current = restoredScale
         setScale(restoredScale)
         renderScaleRef.current = restoredScale
@@ -572,7 +579,7 @@ export function Reader({
         void Promise.race([settled, cap]).finally(destroy)
       } else destroy()
     }
-  }, [slug])
+  }, [slug, savedView])
 
   useEffect(() => {
     const version = ++highlightRequest.current
@@ -674,14 +681,14 @@ export function Reader({
     if (!viewport || !doc) return
     viewport.scrollTop = 0
     viewport.scrollLeft = 0
-    const saved = slugRef.current ? viewStateBySlug.get(slugRef.current) : undefined
+    const saved = slugRef.current ? savedView(slugRef.current) : undefined
     if (saved) {
       const { x, y } = topAnchorPoint(viewport)
       restoreZoomAnchor(viewport, { page: saved.page, fx: saved.fx, fy: saved.fy, clientX: x, clientY: y })
       setPageNumber(saved.page)
     }
     updateViewport(false)
-  }, [doc, updateViewport])
+  }, [doc, savedView, updateViewport])
 
 
   useEffect(
@@ -1315,7 +1322,7 @@ export function Reader({
                   )
                 })
               : null}
-            {placement && doc && docSlug === slug ? <PlacementLayer key={placement.kind} placement={placement} sizes={pageSizes} /> : null}
+            {placement && doc && docSlug === slug ? <PlacementLayer key={placement.kind} placement={placement} sizes={placementSizes} /> : null}
             {hoveredCitation ? (
               <CitationTooltip text={hoveredCitation.text} left={hoveredCitation.left} top={hoveredCitation.top} />
             ) : null}

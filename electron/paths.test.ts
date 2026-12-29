@@ -14,6 +14,7 @@ describe('runtime paths', () => {
     const paths = resolveRuntimePaths(packaged, {})
     expect(paths.dataRoot).toBe('/home/researcher/.config/vellum/data')
     expect(paths.nativeBinding).toBe('/opt/vellum/resources/native/better_sqlite3.node')
+    expect(paths.darkline).toBe('/opt/vellum/resources/darkline/darkline')
     expect(resolveRuntimePaths({ ...packaged, cwd: '/another/launch' }, {})).toEqual(paths)
   })
 

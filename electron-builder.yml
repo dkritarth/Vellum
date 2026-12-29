@@ -1,6 +1,7 @@
 appId: dev.vellum.app
 productName: Vellum
 icon: resources/icons/icon.png
+beforePack: scripts/fetch-darkline.cjs
 afterPack: scripts/after-pack-adhoc-sign.cjs
 directories:
   output: release
@@ -11,6 +12,11 @@ linux:
   extraResources:
     - from: node_modules/better-sqlite3/prebuilds/linux-${arch}.node
       to: native/better_sqlite3.node
+    # PDF tools and Read Mode (scripts/fetch-darkline.cjs).
+    - from: build/darkline/${platform}-${arch}
+      to: darkline
+    - from: resources/licenses/darkline
+      to: darkline
   executableName: vellum
   target:
     - deb
@@ -22,6 +28,11 @@ mac:
   extraResources:
     - from: node_modules/better-sqlite3/prebuilds/darwin-arm64.node
       to: native/better_sqlite3.node
+    # PDF tools and Read Mode (scripts/fetch-darkline.cjs).
+    - from: build/darkline/${platform}-${arch}
+      to: darkline
+    - from: resources/licenses/darkline
+      to: darkline
   artifactName: ${productName}-${version}-${arch}.${ext}
   # Apple Silicon only. SQLite's N-API prebuild matches the target platform.
   # No Developer ID is configured: scripts/after-pack-adhoc-sign.cjs ad-hoc

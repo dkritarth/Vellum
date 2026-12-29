@@ -20,5 +20,7 @@ export function resolveRuntimePaths(location: RuntimeLocation, env: NodeJS.Proce
     nativeBinding: location.isPackaged
       ? join(location.resourcesPath, 'native', 'better_sqlite3.node')
       : resolve(location.mainDirectory, '../../resources/native/better_sqlite3.electron.node'),
+    /** Shipped with the packaged app; a source run uses an installed one. */
+    darkline: location.isPackaged ? join(location.resourcesPath, 'darkline', 'darkline') : undefined,
   }
 }

@@ -320,7 +320,9 @@ ipcMain.handle('vellum:highlights-list', (_event, slug: unknown): HighlightRecor
 
 // PDF tools. The renderer names a tool and its values; core/tools checks them
 // and builds the command, so no command line ever crosses this bridge.
-ipcMain.handle('vellum:tools-available', (): boolean => findDarkline() !== null)
+const darkline = (): string | null => findDarkline(runtimePaths().darkline)
+
+ipcMain.handle('vellum:tools-available', (): boolean => darkline() !== null)
 
 ipcMain.handle('vellum:tools-run', (_event, value: unknown): Promise<ToolResult> => {
   const candidate = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
@@ -331,7 +333,7 @@ ipcMain.handle('vellum:tools-run', (_event, value: unknown): Promise<ToolResult>
   if (typeof values !== 'object' || values === null || !Object.values(values).every((v) => typeof v === 'string')) {
     throw new Error('vellum:tools-run: values must be strings')
   }
-  return runTool(resolveDataRoot(), { slug: requireSlug(candidate['slug'], 'vellum:tools-run'), tool, source, values: values as ToolValues })
+  return runTool(resolveDataRoot(), { slug: requireSlug(candidate['slug'], 'vellum:tools-run'), tool, source, values: values as ToolValues }, darkline())
 })
 
 ipcMain.handle('vellum:tools-exports', (_event, slug: unknown): Promise<ToolExport[]> =>
@@ -345,7 +347,7 @@ ipcMain.handle('vellum:tools-reveal', async (_event, slug: unknown, name: unknow
 })
 
 ipcMain.handle('vellum:paper-text', (_event, slug: unknown): Promise<PaperText> =>
-  readPaperText(resolveDataRoot(), requireSlug(slug, 'vellum:paper-text')),
+  readPaperText(resolveDataRoot(), requireSlug(slug, 'vellum:paper-text'), darkline()),
 )
 
 function requireNonEmptyId(value: unknown, channel: string): string {

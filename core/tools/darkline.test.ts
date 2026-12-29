@@ -114,11 +114,12 @@ describe('Read Mode text', () => {
   })
 })
 
-it('finds Darkline by override, PATH, then its install folders', () => {
+it('finds Darkline by override, in the app, on PATH, then its install folders', () => {
   const at = (path: string) => (candidate: string) => candidate === path
-  expect(findDarkline({ VELLUM_DARKLINE_PATH: '/x/darkline', PATH: '/bin' }, at('/x/darkline'))).toBe('/x/darkline')
-  expect(findDarkline({ VELLUM_DARKLINE_PATH: '/missing', PATH: '/bin' }, at(join('/bin', 'darkline')))).toBeNull()
-  if (process.platform !== 'win32') expect(findDarkline({ PATH: '/bin', HOME: '/home/k' }, at('/home/k/.local/bin/darkline'))).toBe('/home/k/.local/bin/darkline')
+  expect(findDarkline('/app/darkline', { VELLUM_DARKLINE_PATH: '/x/darkline', PATH: '/bin' }, at('/x/darkline'))).toBe('/x/darkline')
+  expect(findDarkline(undefined, { VELLUM_DARKLINE_PATH: '/missing', PATH: '/bin' }, at(join('/bin', 'darkline')))).toBeNull()
+  expect(findDarkline('/app/darkline', { PATH: '/bin' }, () => true)).toBe('/app/darkline')
+  if (process.platform !== 'win32') expect(findDarkline('/app/darkline', { PATH: '/bin', HOME: '/home/k' }, at('/home/k/.local/bin/darkline'))).toBe('/home/k/.local/bin/darkline')
 })
 
 it('has a unique id for every tool', () => {

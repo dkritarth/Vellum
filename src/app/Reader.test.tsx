@@ -796,9 +796,9 @@ describe('Reader pinch and keyboard zoom (#199)', () => {
     })
     expect(pinchOut.defaultPrevented).toBe(true)
     expect(screen.getByLabelText('Zoom')).toHaveTextContent('111%')
-    // The page slot carries the new scale for its text layer.
+    // The page column carries the new scale; slots and text layers inherit it.
     const slot = container.querySelector('[data-page-number="1"]') as HTMLElement
-    expect(slot.style.getPropertyValue('--total-scale-factor')).toBe('1.105')
+    expect(slot.parentElement?.style.getPropertyValue('--total-scale-factor')).toBe('1.105')
   })
 
   it('leaves a plain wheel as a scroll', async () => {

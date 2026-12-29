@@ -125,6 +125,8 @@ describe('extractPaper', () => {
     const req = client.session?.requests[0]
     expect(req?.contextFiles).toEqual(['/data/papers/x/paper.md'])
     expect(req?.text).toContain('JSON')
+    expect(req?.text).toContain('attached paper')
+    expect(req?.text).not.toContain('using your file tools')
   })
 
   it('reassembles JSON streamed across multiple text chunks', async () => {
@@ -237,6 +239,18 @@ describe('extractPaper', () => {
     expect(client.session?.disposed).toBe(true)
   })
 
+  it('opens the session in the paper directory, not the process cwd', async () => {
+    let cwd: string | undefined
+    const client: AcpClient = {
+      newSession: (_backend, options) => {
+        cwd = options?.cwd
+        return Promise.reject(new Error('stop here'))
+      },
+    }
+    await extractPaper('/data/papers/x/paper.md', { client })
+    expect(cwd).toBe('/data/papers/x')
+  })
+
   it('never throws when newSession() itself rejects (adapter fails to spawn)', async () => {
     const client = new FakeClient([], () => Promise.reject(new Error('failed to spawn ACP adapter')))
 
@@ -265,5 +279,55 @@ describe('extractPaper', () => {
 
     expect(result.degraded).toBe(true)
     expect(session.disposed).toBe(true)
+  })
+})
+
+describe('extractPaper backend fallback', () => {
+  it('falls back to Codex when the Claude adapter cannot start', async () => {
+    const tried: string[] = []
+    const session = new FakeSession([textUpdate(HAPPY_JSON), doneUpdate])
+    const client: AcpClient = {
+      async newSession(backend) {
+        tried.push(backend)
+        if (backend !== 'codex') throw new Error(`failed to spawn ACP adapter for ${backend}`)
+        return session
+      },
+    }
+
+    const result = await extractPaper('/data/papers/x/paper.md', { client, backend: 'claude' })
+
+    expect(result.degraded).toBe(false)
+    expect(result.metadata.title).toBe('Attention Is All You Need, Again')
+    expect(tried).toEqual(['claude', 'codex'])
+  })
+
+  it.each([
+    [textUpdate('I could not read the file.'), doneUpdate],
+    [textUpdate('{"sections":[],"metadata":{"authors":[],"title":" "}}'), doneUpdate],
+    [textUpdate(HAPPY_JSON), { kind: 'error', data: { message: 'interrupted' } } as AcpUpdate],
+  ])('retries unusable metadata on the next backend (case %#)', async (first, last) => {
+    const tried: string[] = []
+    const client: AcpClient = {
+      async newSession(backend) {
+        tried.push(backend)
+        return new FakeSession(backend === 'codex' ? [first, last] : [textUpdate(HAPPY_JSON), doneUpdate])
+      },
+    }
+    const result = await extractPaper('/data/papers/x/paper.md', { client })
+    expect(tried).toEqual(['codex', 'claude'])
+    expect(result.degraded).toBe(false)
+    expect(result.backend).toBe('claude')
+  })
+
+  it('tries Codex first when no backend is given', async () => {
+    const tried: string[] = []
+    const client: AcpClient = {
+      async newSession(backend) {
+        tried.push(backend)
+        return new FakeSession([textUpdate(HAPPY_JSON), doneUpdate])
+      },
+    }
+    await extractPaper('/data/papers/x/paper.md', { client })
+    expect(tried).toEqual(['codex'])
   })
 })

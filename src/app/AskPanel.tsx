@@ -54,6 +54,10 @@ interface AskPanelProps {
   deletedSessionIds?: readonly number[]
   /** [L2-02] Target chat session ID to restore from Chats library */
   targetSessionId?: number | null
+  /** Changes on every Chats-list click, so re-selecting the same chat reloads it. */
+  targetSessionNonce?: number
+  /** Reports the conversation the panel shows, e.g. after New chat. */
+  onSessionDisplayed?: (sessionId: number | null) => void
 }
 
 export function AskPanel({
@@ -61,8 +65,14 @@ export function AskPanel({
   injectedPrompt,
   onInjectedPromptHandled,
   targetSessionId,
+  targetSessionNonce,
+  onSessionDisplayed,
   deletedSessionIds,
 }: AskPanelProps): JSX.Element {
+  const sessionDisplayed = useRef(onSessionDisplayed)
+  sessionDisplayed.current = onSessionDisplayed
+  // Unmounted (another tab): nothing is displayed, so the Chats list falls back to the selection.
+  useEffect(() => () => sessionDisplayed.current?.(null), [])
   const [deletionRevision, setDeletionRevision] = useState(0)
   const [loadRevision, setLoadRevision] = useState(0)
   // Durable IDs are never reused. Keep tombstones across Ask tab remounts.
@@ -74,7 +84,7 @@ export function AskPanel({
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [backend, setBackend] = useState<ChatBackend>('claude')
+  const [backend, setBackend] = useState<ChatBackend>('codex')
   const [switchingSession, setSwitchingSession] = useState(false)
   const activeRequestId = useRef<string | null>(null)
   const activeTurnSessionId = useRef<number | null>(null)
@@ -156,6 +166,9 @@ export function AskPanel({
     lastSequence.current = 0
     setSessionId(null)
     displayedSessionId.current = null
+    // Nothing is shown until this load lands, so a click on the chat shown
+    // before it is a navigation, not a no-op (App's alreadyShown check).
+    sessionDisplayed.current?.(null)
     setInput('')
     setMessages([])
     setError(null)
@@ -178,7 +191,8 @@ export function AskPanel({
         if (cancelled || generation !== contextGeneration.current) return
         setSessionId(result.session.id)
         displayedSessionId.current = result.session.id
-        setBackend(isChatBackend(result.session.backend) ? result.session.backend : 'claude')
+        sessionDisplayed.current?.(result.session.id)
+        setBackend(isChatBackend(result.session.backend) ? result.session.backend : 'codex')
         const turn = result.activeTurn
         activeRequestId.current = turn?.requestId ?? null
         activeTurnSessionId.current = turn?.chatSessionId ?? null
@@ -206,7 +220,7 @@ export function AskPanel({
       queuedUpdates.current = []
       awaitingRequest.current = false
     }
-  }, [slug, targetSessionId, deletionRevision, loadRevision, replayUpdates])
+  }, [slug, targetSessionId, targetSessionNonce, deletionRevision, loadRevision, replayUpdates])
 
   const sendTurn = useCallback(async (prompt?: string) => {
     const text = (prompt ?? input).trim()
@@ -253,31 +267,34 @@ export function AskPanel({
     }
   }, [injectedPrompt, sessionId, sendTurn, slug, onInjectedPromptHandled])
 
-  const startNewChat = useCallback((nextBackend: ChatBackend = backend) => {
+  const startNewChat = useCallback((nextBackend?: ChatBackend) => {
     const generation = ++contextGeneration.current
     setError(null)
     setSending(false)
     setSwitchingSession(true)
+    sessionDisplayed.current?.(null)
     activeRequestId.current = null
 
     window.vellum
-      .askNewChat({ slug, backend: nextBackend })
+      .askNewChat(nextBackend ? { slug, backend: nextBackend } : { slug })
       .then((result) => {
         if (generation !== contextGeneration.current) return
         setSessionId(result.session.id)
         displayedSessionId.current = result.session.id
-        setBackend(isChatBackend(result.session.backend) ? result.session.backend : 'claude')
+        sessionDisplayed.current?.(result.session.id)
+        setBackend(isChatBackend(result.session.backend) ? result.session.backend : 'codex')
         setMessages([])
       })
       .catch((err: unknown) => {
         if (generation === contextGeneration.current) {
+          sessionDisplayed.current?.(displayedSessionId.current)
           setError(err instanceof Error ? err.message : String(err))
         }
       })
       .finally(() => {
         if (generation === contextGeneration.current) setSwitchingSession(false)
       })
-  }, [backend, slug])
+  }, [slug])
 
   const selectBackend = useCallback(
     (nextBackend: ChatBackend) => {
